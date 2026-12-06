@@ -215,6 +215,76 @@ set at once, which is the safest shape when a sync cycle recomputes everything.
 
 Levels are `PluginNotice.info`, `.warning`, and `.error`.
 
+## Connection health, diagnostics and command results
+
+Every heartbeat says who sent it, so homeCore can tell two copies of a plugin
+apart without a shell on the host:
+
+| Field | Meaning |
+|---|---|
+| `instance_id` | Random, chosen once per process start |
+| `pid` | The process id |
+| `connects` | Broker connections accepted since start (1 = never reconnected) |
+| `replaced` | Connections that ended within 5 s of being accepted — most likely another client with this id took its place |
+| `dropped_commands` | Commands the plugin received but could not handle |
+| `diagnostics` | Whatever your plugin puts there (below); left out when empty |
+
+**One connection per id.** `run()` throws `DuplicatePluginError` if this
+process already has a connection with the same plugin id to the same broker
+(host and port), including when `run()` is called twice on one plugin. Two
+clients with one id push each other off the broker every few seconds, and
+commands reaching the wrong one are lost. Plugins on different brokers (tests
+that each start their own) can share an id. The id is free again once
+`stop()` has resolved, which it does even when the broker is unreachable. A
+plugin runs once: `run()` after `stop()` throws; create a new instance.
+
+**Notices the SDK raises itself.** More than 3 replaced connections within 5
+minutes raises the error notice `connection_replaced` ("another connection
+keeps taking this plugin's place"); it clears after 5 minutes without one. A
+login the broker refuses raises the error notice `login_refused`, and the SDK
+keeps retrying, 2 s after the first refusal and doubling up to a minute
+apart; a successful connect clears it and resets the pace. A disconnect the
+plugin asked for (`stop()`) never counts as replaced.
+
+**Diagnostics** are free-form facts for someone troubleshooting from a
+distance. homeCore passes them through unchanged and shows them on the
+plugin's page. They go out with the next heartbeat:
+
+```js
+this.setDiagnostic('last_good_poll', new Date().toISOString());
+this.setDiagnostic('event_stream', 'connected');
+this.setDiagnostic('event_stream', null);          // removes the key
+this.setDiagnostics({ bridges_reachable: 2 });     // replaces the whole object
+```
+
+**Dropped commands.** Call `this.droppedCommand()` wherever you throw a
+command away (a full queue, a device that isn't ready). The SDK counts one
+itself when `onCommand` throws or its promise rejects; it logs the error and
+keeps running.
+
+**Command results.** Once you have acted on a command, you can say how it
+went. homeCore matches the result to the latest unconfirmed command to that
+device: `ok: false` marks the command failed and shows your message to the
+operator, `ok: true` confirms it even when no state changed. It is optional;
+a state update after the command confirms it too.
+
+```js
+async onCommand(deviceId, payload) {
+  try {
+    await this.hub.send(deviceId, payload);
+  } catch {
+    this.publishCommandResult(deviceId, false, {
+      code: 'unreachable', message: 'The hub did not answer.',
+    });
+    return;
+  }
+  this.publishCommandResult(deviceId, true);
+}
+```
+
+It goes to `homecore/devices/{id}/cmd/result` as
+`{"ok": bool, "code"?: string, "message"?: string}`, QoS 1, not retained.
+
 ## Alerts — what needs attention about a device
 
 Notices are about the plugin; **alerts** are about its devices, and live in
@@ -550,6 +620,10 @@ the change, so the UI and the audit log can say so.
 | `reconcileDevices(live)` | Unregister everything not in the live set |
 | `stop()` | `onStop()`, every device offline, the plugin offline, disconnect |
 | `apiAccess` / `waitForApiAccess(timeoutMs)` | REST access homeCore granted, or `null` |
+| `publishCommandResult(deviceId, ok, { code, message })` | How a command went, on `cmd/result` |
+| `droppedCommand()` / `droppedCommands` | Count a command you could not handle / the total |
+| `setDiagnostic(key, value)` / `setDiagnostics(obj)` | The heartbeat's `diagnostics`; `null` removes a key |
+| `connects` / `replaced` | Accepted connections / ones another client took over |
 
 ### Hooks to override
 

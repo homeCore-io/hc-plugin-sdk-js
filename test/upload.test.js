@@ -7,6 +7,10 @@ const mqtt = require('mqtt');
 const { PluginBase, Capabilities, Action } = require('../index');
 const upload = require('../lib/upload');
 
+// Test-only escape hatch: these tests run() many plugins with one id against a
+// mocked mqtt and never stop them, so forget each test's claim on the id.
+afterEach(() => require('../lib/connection').liveIds.clear());
+
 const b64 = (s) => Buffer.from(s).toString('base64');
 
 describe('upload pieces', () => {

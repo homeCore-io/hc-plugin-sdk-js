@@ -44,13 +44,28 @@ const ui = require('./lib/ui');
 const upload = require('./lib/upload');
 const supervised = require('./lib/supervised');
 const stopping = require('./lib/stopping');
+const connection = require('./lib/connection');
+
+/**
+ * mqtt.js's reconnect wait. While the broker refuses the login it is
+ * connection.refusedBackoffMs instead: 2 s doubling to a minute.
+ */
+const RECONNECT_PERIOD_MS = 1000;
+
+/**
+ * How long stop() waits for the goodbye and the DISCONNECT to go out before
+ * closing the connection without them. A broker that is down never
+ * acknowledges the queued QoS 1 messages, and mqtt.js's graceful end waits
+ * for exactly that. Inside homeCore's 2 seconds with the onStop hook's 1.
+ */
+const END_LIMIT_MS = 700;
 
 /**
  * This SDK's version, reported in every heartbeat. Informational — it tells an
  * operator which SDK to rebuild against; it is not what core checks
  * compatibility on.
  */
-const SDK_VERSION = '0.4.6';
+const SDK_VERSION = '0.4.8';
 
 /**
  * The wire protocol this SDK speaks, which is core's hc-types version. Core
@@ -123,11 +138,22 @@ class PluginBase {
     /** @type {Promise<void>|null} set once stop() has begun */
     this._stopping = null;
 
+    /** @type {{host: string, port: number}|null} the broker run() claimed this id on */
+    this._claim = null;
+
     // REST access from core, once it has sent it (see onApiAccess), and
     // whoever is waiting for it in waitForApiAccess.
     /** @type {ApiAccess|null} */
     this._apiAccess = null;
     this._apiAccessWaiters = [];
+
+    // Connects, replaced connections and a refused login, for the heartbeat
+    // and the connection notices.
+    this._connection = new connection.ConnectionHealth(this.notices);
+    this._droppedCommands = 0;
+    // Free-form, plugin-specific facts for whoever is troubleshooting, sent
+    // on every heartbeat. See setDiagnostic.
+    this._diagnostics = {};
   }
 
   // ---------------------------------------------------------------------------
@@ -448,6 +474,80 @@ class PluginBase {
   }
 
   /**
+   * Say how a command to `deviceId` went, once you have acted on it.
+   *
+   * Publishes `{ok, code?, message?}` to `homecore/devices/{deviceId}/cmd/result`
+   * (QoS 1, not retained). homeCore matches it to the latest unconfirmed
+   * command to that device: `ok: false` marks the command failed, with
+   * `message` shown to the operator; `ok: true` confirms it even when the
+   * device's state did not change. Optional — a state update after the
+   * command also confirms it.
+   *
+   * @param {string} deviceId
+   * @param {boolean} ok
+   * @param {object} [opts]
+   * @param {string} [opts.code]    - Short machine-readable reason, e.g. 'unreachable'.
+   * @param {string} [opts.message] - Plain-language explanation for the operator.
+   */
+  publishCommandResult(deviceId, ok, opts) {
+    const { code = null, message = null } = opts || {};
+    const result = { ok: Boolean(ok) };
+    if (code != null) result.code = code;
+    if (message != null) result.message = message;
+    this._publish(`homecore/devices/${deviceId}/cmd/result`, JSON.stringify(result), { qos: 1, retain: false });
+  }
+
+  /**
+   * Count a command this plugin received but could not queue or handle.
+   *
+   * Call it wherever a command is thrown away — a full queue, a device that
+   * isn't ready — so the heartbeat's `dropped_commands` tells the operator
+   * commands are being lost. The SDK calls it itself when onCommand throws or
+   * its promise rejects.
+   *
+   * @returns {number} The new total.
+   */
+  droppedCommand() {
+    this._droppedCommands += 1;
+    return this._droppedCommands;
+  }
+
+  /** Commands dropped since the process started. */
+  get droppedCommands() { return this._droppedCommands; }
+
+  /** Accepted broker connections since the process started (1 = never reconnected). */
+  get connects() { return this._connection.connects; }
+
+  /**
+   * Connections that ended within 5 s of being accepted — most likely knocked
+   * off by another client using this plugin's id.
+   */
+  get replaced() { return this._connection.replaced; }
+
+  /**
+   * Set one entry of the heartbeat's `diagnostics` (`null` or `undefined`
+   * removes it).
+   *
+   * Free-form, plugin-specific facts that help someone troubleshoot from a
+   * distance: when the plugin last heard from its hub, whether its event
+   * stream is up. homeCore passes them through unchanged and shows them on
+   * the plugin's page. Values must be JSON-serialisable. They go out with the
+   * next heartbeat.
+   */
+  setDiagnostic(key, value) {
+    if (value == null) delete this._diagnostics[key];
+    else this._diagnostics[key] = value;
+  }
+
+  /** Replace the whole `diagnostics` object. */
+  setDiagnostics(diagnostics) {
+    this._diagnostics = { ...(diagnostics || {}) };
+  }
+
+  /** A copy of what the next heartbeat will carry as `diagnostics`. */
+  get diagnostics() { return { ...this._diagnostics }; }
+
+  /**
    * Enable the management protocol (heartbeat + command handling).
    *
    * @param {object} [opts]
@@ -485,6 +585,8 @@ class PluginBase {
 
   /** Publish one heartbeat now. */
   _publishHeartbeat() {
+    // Let a quiet spell clear connection_replaced before it is reported.
+    this._connection.tick();
     this._publish(
       `homecore/plugins/${this.pluginId}/heartbeat`,
       JSON.stringify({
@@ -497,6 +599,14 @@ class PluginBase {
         // Full current set every beat. Core replaces rather than merges, so a
         // cleared condition disappears on its own and nothing expires.
         notices: this.notices.toWire(),
+        // Who this is, so two copies of one plugin can be told apart.
+        instance_id: connection.INSTANCE_ID,
+        pid: process.pid,
+        connects: this._connection.connects,
+        replaced: this._connection.replaced,
+        dropped_commands: this._droppedCommands,
+        // Left out when there is nothing to say, as the Rust SDK does.
+        ...(Object.keys(this._diagnostics).length ? { diagnostics: this.diagnostics } : {}),
       }),
       { qos: 1 },
     );
@@ -793,7 +903,12 @@ class PluginBase {
    * Ctrl-C, which then exit the process, so a stopped plugin's devices read
    * offline at once rather than showing their last state as if nothing had
    * happened. Called directly, it leaves the process running. Safe to call
-   * more than once: every call returns the same promise.
+   * more than once: every call returns the same promise. A stopped plugin
+   * cannot run() again; create a new instance.
+   *
+   * Resolves even when the broker is unreachable: the goodbye gets
+   * END_LIMIT_MS to go out, then the connection is closed without it. The
+   * plugin id is free again once it resolves.
    *
    * @returns {Promise<void>}
    */
@@ -825,10 +940,39 @@ class PluginBase {
     console.log(`[${this.pluginId}] Stopping; ${ids.length} device(s) offline`);
     stopping.forget(this);
     const client = this._client;
-    if (client) {
-      // Not forced: what was queued above goes out before the DISCONNECT.
-      await new Promise((resolve) => client.end(false, {}, () => resolve()));
+    try {
+      if (client) await this._end(client);
+    } finally {
+      this._releaseClaim();
     }
+  }
+
+  /**
+   * Close `client`: gracefully, so what was queued goes out before the
+   * DISCONNECT, but no longer than END_LIMIT_MS. mqtt.js's graceful end waits
+   * until every queued QoS 1 message is acknowledged and stops reconnecting
+   * meanwhile, so against an unreachable broker it never finishes.
+   */
+  async _end(client) {
+    const graceful = new Promise((resolve) => client.end(false, {}, () => resolve()));
+    if (await stopping.within(graceful, END_LIMIT_MS)) return;
+    console.warn(
+      `[${this.pluginId}] The broker did not take the goodbye within ${END_LIMIT_MS} ms; `
+      + 'closing the connection without it',
+    );
+    // mqtt.js ignores a second end() while the first is pending. Drop the
+    // first's wait for the queue to empty and force the close.
+    if (typeof client.removeAllListeners === 'function') client.removeAllListeners('outgoingEmpty');
+    client.disconnecting = false;
+    const forced = new Promise((resolve) => client.end(true, {}, () => resolve()));
+    await stopping.within(forced, END_LIMIT_MS);
+  }
+
+  /** Give back the id run() claimed, if it did. */
+  _releaseClaim() {
+    if (!this._claim) return;
+    connection.releaseId(this.pluginId, this._claim.host, this._claim.port);
+    this._claim = null;
   }
 
   /**
@@ -875,22 +1019,49 @@ class PluginBase {
    * Connect to the broker and start the event loop.
    * Returns the underlying mqtt.js client for advanced use.
    *
+   * Throws DuplicatePluginError when this process already has a connection
+   * with this plugin id to the same broker (host and port) — this plugin's
+   * own included, so calling run() twice is refused rather than creating a
+   * second client. Two clients with one id knock each other off the broker
+   * every few seconds. The id is free again once stop() has finished.
+   *
+   * A plugin runs once: after stop() this throws; create a new instance.
+   *
    * @returns {import('mqtt').MqttClient}
    */
   run() {
+    if (this._stopping) {
+      throw new Error(
+        `Plugin ${this.pluginId} has been stopped and cannot run again; `
+        + 'create a new instance to run it again.',
+      );
+    }
+    connection.claimId(this.pluginId, this.brokerHost, this.brokerPort);
+    this._claim = { host: this.brokerHost, port: this.brokerPort };
     supervised.watch(this.pluginId);
     stopping.watch(this);
     const url = `mqtt://${this.brokerHost}:${this.brokerPort}`;
     const opts = {
       clientId: this.pluginId,
       clean: true,
+      reconnectPeriod: RECONNECT_PERIOD_MS,
+      // Keep trying after a refused login (slowly, see the 'error' handler)
+      // rather than going quiet for good.
+      reconnectOnConnackError: true,
       ...(this.password ? { username: this.pluginId, password: this.password } : {}),
     };
 
-    this._client = mqtt.connect(url, opts);
+    try {
+      this._client = mqtt.connect(url, opts);
+    } catch (err) {
+      this._releaseClaim();
+      throw err;
+    }
 
     this._client.on('connect', () => {
       console.log(`[${this.pluginId}] Connected to ${url}`);
+      this._connection.connected();
+      if (this._client.options) this._client.options.reconnectPeriod = RECONNECT_PERIOD_MS;
       // Re-subscribe to the devices we already knew about. On a reconnect the
       // broker has forgotten our subscriptions, and onConnect may register the
       // same devices again — idempotent, but this covers lazy registration.
@@ -920,7 +1091,7 @@ class PluginBase {
         } catch {
           payload = { raw: message.toString() };
         }
-        this.onCommand(deviceId, payload);
+        this._dispatchCommand(deviceId, payload);
         return;
       }
 
@@ -942,8 +1113,33 @@ class PluginBase {
       }
     });
 
+    this._client.on('close', () => {
+      // A close stop() asked for is not another client taking our place,
+      // however soon after connecting it comes.
+      if (this._connection.disconnected(Boolean(this._stopping))) {
+        console.warn(
+          `[${this.pluginId}] Disconnected within ${connection.REPLACED_WITHIN_MS / 1000}s of `
+          + `connecting: another client with the id ${this.pluginId} may be taking this one's place`,
+        );
+      }
+    });
+
     this._client.on('error', (err) => {
       console.error(`[${this.pluginId}] MQTT error:`, err.message);
+      // A refused CONNACK carries its reason code (4/5 on 3.1.1, 0x80+ on v5).
+      if (err && err.name === 'ErrorWithReasonCode' && typeof err.code === 'number') {
+        const wait = this._connection.loginRefused(err.message);
+        console.error(`[${this.pluginId}] The broker refused the login; retrying in ${wait / 1000}s`);
+        // Keep trying, but not every second against a broker that will keep
+        // saying no: 2 s doubling to a minute. Read when the next reconnect
+        // is scheduled.
+        if (this._client.options) this._client.options.reconnectPeriod = wait;
+      } else if (this._client.options) {
+        // Anything else (a broker that is down, a dropped socket) retries at
+        // the usual pace, as the Rust SDK does; the refused streak runs on
+        // until a login is accepted.
+        this._client.options.reconnectPeriod = RECONNECT_PERIOD_MS;
+      }
     });
 
     this._client.on('reconnect', () => {
@@ -956,6 +1152,26 @@ class PluginBase {
   // ---------------------------------------------------------------------------
   // Private helpers
   // ---------------------------------------------------------------------------
+
+  /**
+   * Hand a command to onCommand. One that throws, or whose promise rejects,
+   * is logged and counted as dropped rather than taking the plugin down.
+   */
+  _dispatchCommand(deviceId, payload) {
+    const dropped = (err) => {
+      const total = this.droppedCommand();
+      console.error(
+        `[${this.pluginId}] onCommand failed for ${deviceId}; command dropped (${total} dropped so far):`,
+        err && err.message,
+      );
+    };
+    try {
+      const result = this.onCommand(deviceId, payload);
+      if (result && typeof result.then === 'function') result.then(undefined, dropped);
+    } catch (err) {
+      dropped(err);
+    }
+  }
 
   _publish(topic, payload, opts = {}) {
     if (!this._client) {
@@ -1331,6 +1547,9 @@ module.exports = {
   scopedSnapshotPath,
   // Stopping with the homeCore that started it
   SUPERVISED_ENV: supervised.SUPERVISED_ENV,
+  // Connection health
+  DuplicatePluginError: connection.DuplicatePluginError,
+  INSTANCE_ID: connection.INSTANCE_ID,
   // Versions reported in the heartbeat
   SDK_VERSION,
   PROTOCOL_VERSION,

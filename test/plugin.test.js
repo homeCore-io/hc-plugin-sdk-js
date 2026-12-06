@@ -5,6 +5,11 @@ jest.mock('mqtt');
 const mqtt = require('mqtt');
 const { PluginBase } = require('../index');
 
+// Test-only escape hatch: these tests run() many plugins with one id against a
+// mocked mqtt and never stop them, so forget each test's claim on the id.
+const forgetIds = () => require('../lib/connection').liveIds.clear();
+afterEach(forgetIds);
+
 // Concrete plugin for testing
 class TestPlugin extends PluginBase {
   constructor(options) {
@@ -817,7 +822,8 @@ describe('device persistence', () => {
     fsMod.rmSync(dir, { recursive: true, force: true });
   });
 
-  const plugin = () => { const p = new TestPlugin(); p.run(); return p; };
+  // Each call stands for a new process, so the last one's id claim is forgotten.
+  const plugin = () => { forgetIds(); const p = new TestPlugin(); p.run(); return p; };
   const scoped = () => snapPath.replace('.json', '.plugin.test.json');
 
   // Real deployments keep every plugin's config in one directory, and every
@@ -1553,6 +1559,7 @@ describe('REST access from homeCore', () => {
   }
 
   const setup = (PluginClass = RestPlugin, capabilities = new Capabilities([])) => {
+    forgetIds();
     const plugin = new PluginClass();
     plugin.run();
     plugin.enableManagement({ intervalSecs: 3600, capabilities });
