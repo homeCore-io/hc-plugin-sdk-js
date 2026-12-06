@@ -65,7 +65,7 @@ const END_LIMIT_MS = 700;
  * operator which SDK to rebuild against; it is not what core checks
  * compatibility on.
  */
-const SDK_VERSION = '0.4.6';
+const SDK_VERSION = '0.4.8';
 
 /**
  * The wire protocol this SDK speaks, which is core's hc-types version. Core
