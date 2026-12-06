@@ -227,20 +227,24 @@ apart without a shell on the host:
 | `connects` | Broker connections accepted since start (1 = never reconnected) |
 | `replaced` | Connections that ended within 5 s of being accepted — most likely another client with this id took its place |
 | `dropped_commands` | Commands the plugin received but could not handle |
-| `diagnostics` | Whatever your plugin puts there (below) |
+| `diagnostics` | Whatever your plugin puts there (below); left out when empty |
 
 **One connection per id.** `run()` throws `DuplicatePluginError` if this
-process already has a connection with the same plugin id, including when
-`run()` is called twice on one plugin. Two clients with one id push each
-other off the broker every few seconds, and commands reaching the wrong one
-are lost. The id is free again once `stop()` has finished.
+process already has a connection with the same plugin id to the same broker
+(host and port), including when `run()` is called twice on one plugin. Two
+clients with one id push each other off the broker every few seconds, and
+commands reaching the wrong one are lost. Plugins on different brokers (tests
+that each start their own) can share an id. The id is free again once
+`stop()` has resolved, which it does even when the broker is unreachable. A
+plugin runs once: `run()` after `stop()` throws; create a new instance.
 
 **Notices the SDK raises itself.** More than 3 replaced connections within 5
 minutes raises the error notice `connection_replaced` ("another connection
 keeps taking this plugin's place"); it clears after 5 minutes without one. A
 login the broker refuses raises the error notice `login_refused`, and the SDK
-keeps retrying every 30 s instead of every second; a successful connect
-clears it.
+keeps retrying, 2 s after the first refusal and doubling up to a minute
+apart; a successful connect clears it and resets the pace. A disconnect the
+plugin asked for (`stop()`) never counts as replaced.
 
 **Diagnostics** are free-form facts for someone troubleshooting from a
 distance. homeCore passes them through unchanged and shows them on the
