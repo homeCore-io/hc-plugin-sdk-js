@@ -857,8 +857,19 @@ class PluginBase {
    *
    * Only for cross-device consumers. Devices this plugin owns arrive through
    * {@link PluginBase#onCommand} instead.
+   *
+   * `retained` is true when this is the broker's stored copy, delivered
+   * because this plugin (re)subscribed — at start or after a reconnect —
+   * rather than because the device has just reported. A retained state can be
+   * hours old, so a consumer that judges how fresh a reading is should not
+   * take its arrival as a new report. A callback written with two parameters
+   * ignores it.
+   *
+   * @param {string} deviceId
+   * @param {object} state
+   * @param {boolean} retained - The MQTT retain flag of the message.
    */
-  onState(deviceId, state) {}
+  onState(deviceId, state, retained) {}
 
   /**
    * Accept a structured `set_config` payload.
@@ -1076,7 +1087,7 @@ class PluginBase {
       this.onConnect();
     });
 
-    this._client.on('message', (topic, message) => {
+    this._client.on('message', (topic, message, packet) => {
       const parts = topic.split('/');
       // Route homecore/devices/{deviceId}/cmd → onCommand
       if (parts.length === 4 && parts[0] === 'homecore' && parts[1] === 'devices' && parts[3] === 'cmd') {
@@ -1103,7 +1114,11 @@ class PluginBase {
         } catch {
           return;
         }
-        if (state && typeof state === 'object') this.onState(parts[2], state);
+        // The broker's retained copy (at subscribe or after a reconnect) can be
+        // hours old; say so, so a consumer does not take it as a new report.
+        if (state && typeof state === 'object') {
+          this.onState(parts[2], state, Boolean(packet && packet.retain));
+        }
         return;
       }
 

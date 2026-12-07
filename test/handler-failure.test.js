@@ -180,3 +180,51 @@ describe('a handler that throws or rejects', () => {
     expect(unhandled).toEqual([]);
   });
 });
+
+// The MQTT retain flag on a cross-device state, as run_managed_with_state_retain
+// passes it in the Rust SDK: true for the broker's stored copy, false live.
+describe('onState is told whether a state was retained', () => {
+  let mockClient;
+
+  beforeEach(() => {
+    mockClient = { on: jest.fn(), subscribe: jest.fn(), unsubscribe: jest.fn(), publish: jest.fn() };
+    mqtt.connect.mockReturnValue(mockClient);
+  });
+  afterEach(() => jest.clearAllMocks());
+
+  // mqtt.js calls a 'message' listener with (topic, payload, packet).
+  const deliver = (deviceId, state, retain) => {
+    const handler = mockClient.on.mock.calls.find(([e]) => e === 'message')[1];
+    const payload = Buffer.from(JSON.stringify(state));
+    handler(`homecore/devices/${deviceId}/state`, payload, { cmd: 'publish', retain, payload });
+  };
+
+  test('true for a retained delivery, false for a live one', () => {
+    class Consumer extends PluginBase {
+      constructor() { super({ pluginId: 'plugin.test' }); this.seen = []; }
+      onCommand() {}
+      onState(deviceId, state, retained) { this.seen.push([deviceId, state, retained]); }
+    }
+    const plugin = new Consumer();
+    plugin.run();
+    plugin.subscribeState('sensor.a');
+    deliver('sensor.a', { t: 20 }, true);
+    deliver('sensor.a', { t: 21 }, false);
+    expect(plugin.seen).toEqual([
+      ['sensor.a', { t: 20 }, true],
+      ['sensor.a', { t: 21 }, false],
+    ]);
+  });
+
+  test('a callback written with two parameters keeps working', () => {
+    class Old extends PluginBase {
+      constructor() { super({ pluginId: 'plugin.test' }); this.seen = []; }
+      onCommand() {}
+      onState(deviceId, state) { this.seen.push([deviceId, state]); }
+    }
+    const plugin = new Old();
+    plugin.run();
+    deliver('sensor.a', { t: 20 }, true);
+    expect(plugin.seen).toEqual([['sensor.a', { t: 20 }]]);
+  });
+});
