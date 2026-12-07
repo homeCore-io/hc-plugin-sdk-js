@@ -65,7 +65,7 @@ const END_LIMIT_MS = 700;
  * operator which SDK to rebuild against; it is not what core checks
  * compatibility on.
  */
-const SDK_VERSION = '0.4.8';
+const SDK_VERSION = '0.4.9';
 
 /**
  * The wire protocol this SDK speaks, which is core's hc-types version. Core
@@ -857,8 +857,19 @@ class PluginBase {
    *
    * Only for cross-device consumers. Devices this plugin owns arrive through
    * {@link PluginBase#onCommand} instead.
+   *
+   * `retained` is true when this is the broker's stored copy, delivered
+   * because this plugin (re)subscribed — at start or after a reconnect —
+   * rather than because the device has just reported. A retained state can be
+   * hours old, so a consumer that judges how fresh a reading is should not
+   * take its arrival as a new report. A callback written with two parameters
+   * ignores it.
+   *
+   * @param {string} deviceId
+   * @param {object} state
+   * @param {boolean} retained - The MQTT retain flag of the message.
    */
-  onState(deviceId, state) {}
+  onState(deviceId, state, retained) {}
 
   /**
    * Accept a structured `set_config` payload.
@@ -1076,7 +1087,7 @@ class PluginBase {
       this.onConnect();
     });
 
-    this._client.on('message', (topic, message) => {
+    this._client.on('message', (topic, message, packet) => {
       const parts = topic.split('/');
       // Route homecore/devices/{deviceId}/cmd → onCommand
       if (parts.length === 4 && parts[0] === 'homecore' && parts[1] === 'devices' && parts[3] === 'cmd') {
@@ -1103,7 +1114,11 @@ class PluginBase {
         } catch {
           return;
         }
-        if (state && typeof state === 'object') this.onState(parts[2], state);
+        // The broker's retained copy (at subscribe or after a reconnect) can be
+        // hours old; say so, so a consumer does not take it as a new report.
+        if (state && typeof state === 'object') {
+          this.onState(parts[2], state, Boolean(packet && packet.retain));
+        }
         return;
       }
 
@@ -1191,7 +1206,36 @@ class PluginBase {
       return;
     }
     const requestId = cmd.request_id;
+    // A plugin handler that throws (onSetConfig, say) must still answer the
+    // request, or core waits out its timeout, and must not escape into
+    // mqtt.js's message handling.
+    try {
+      this._routeManagementCmd(cmd, requestId);
+    } catch (err) {
+      this._handlerFailed(cmd.action, requestId, err);
+    }
+  }
 
+  /** Log a plugin handler's failure with its stack. */
+  _logHandlerError(action, requestId, err) {
+    console.error(
+      `[${this.pluginId}] The handler for ${action} failed (request ${requestId}):`,
+      err,
+    );
+  }
+
+  /**
+   * Log a plugin handler's failure, with its stack, and answer the request
+   * with an error that names the action and carries the error's message, as
+   * the Rust SDK does after a panic.
+   */
+  _handlerFailed(action, requestId, err) {
+    this._logHandlerError(action, requestId, err);
+    const message = (err instanceof Error ? err.message : String(err)).slice(0, 500);
+    this._respond(requestId, { error: `the plugin failed while handling ${action}: ${message}` });
+  }
+
+  _routeManagementCmd(cmd, requestId) {
     switch (cmd.action) {
       case 'ping':
         this._respond(requestId);
@@ -1340,11 +1384,13 @@ class PluginBase {
       const hook = this.onApiAccess(access.url, key, scopes);
       if (hook && typeof hook.catch === 'function') {
         hook.catch((err) => {
-          console.error(`[${this.pluginId}] onApiAccess failed:`, err && err.message);
+          console.error(`[${this.pluginId}] onApiAccess failed:`, err);
         });
       }
     } catch (err) {
-      console.error(`[${this.pluginId}] onApiAccess failed:`, err && err.message);
+      // The grant is kept and answered ok, as the Rust SDK does when its
+      // api_access hook panics.
+      console.error(`[${this.pluginId}] onApiAccess failed:`, err);
     }
     const waiters = this._apiAccessWaiters;
     this._apiAccessWaiters = [];
@@ -1393,24 +1439,32 @@ class PluginBase {
       result = this.onAction(cmd.action, params, null, caller);
     } catch (err) {
       upload.remove(sentFile);
+      this._logHandlerError(cmd.action, requestId, err);
       this._respond(requestId, { error: `action failed: ${err.message || err}` });
       return;
     }
 
-    Promise.resolve(result).then(
-      (value) => {
-        upload.remove(sentFile);
-        if (value == null) {
-          this._respond(requestId, { error: `unknown action: ${cmd.action}` });
-        } else {
-          this._respond(requestId, { extra: value });
-        }
-      },
-      (err) => {
-        upload.remove(sentFile);
-        this._respond(requestId, { error: `action failed: ${err.message || err}` });
-      },
-    );
+    Promise.resolve(result)
+      .then(
+        (value) => {
+          // A result that cannot be sent (a BigInt, a cycle) is answered too,
+          // rather than becoming an unhandled rejection with no reply.
+          try {
+            if (value == null) {
+              this._respond(requestId, { error: `unknown action: ${cmd.action}` });
+            } else {
+              this._respond(requestId, { extra: value });
+            }
+          } catch (err) {
+            this._handlerFailed(cmd.action, requestId, err);
+          }
+        },
+        (err) => {
+          this._logHandlerError(cmd.action, requestId, err);
+          this._respond(requestId, { error: `action failed: ${err.message || err}` });
+        },
+      )
+      .finally(() => upload.remove(sentFile));
   }
 
   /** Run a streaming action and answer `accepted` straight away. */
@@ -1440,9 +1494,18 @@ class PluginBase {
       .then(() => this.onAction(declared.id, params, ctx, caller))
       .then(
         () => ctx._finalize(null),
-        (err) => ctx._finalize(err),
+        (err) => {
+          console.error(
+            `[${this.pluginId}] The streaming action ${declared.id} failed (request ${requestId}):`,
+            err,
+          );
+          ctx._finalize(err);
+        },
       )
-      .then(() => {
+      .catch((err) => {
+        console.error(`[${this.pluginId}] Could not end the stream ${requestId}:`, err);
+      })
+      .finally(() => {
         this._activeStreams.delete(requestId);
         // The stream has ended: the file it was sent is done with.
         upload.remove(sentFile);
