@@ -366,7 +366,13 @@ async onAction(action, params, ctx) {
 }
 ```
 
-Handlers may be async — the SDK awaits them.
+Handlers may be async — the SDK awaits them. Throwing is how a handler reports
+a failure: one that throws, or whose promise rejects, is logged with its stack
+and answered with `{status: "error", error: "action failed: <message>"}`, so
+homeCore is not left waiting. An `onSetConfig` that throws, or a result that
+cannot be sent as JSON, is answered with
+`"the plugin failed while handling <action>: <message>"`. A streaming action
+that throws ends its stream with an `error` event.
 
 ### Actions that take a while
 
@@ -509,10 +515,16 @@ onConnect() {
   this.subscribeState('sensor.hallway_temp');
 }
 
-onState(deviceId, state) {
-  this.recompute(deviceId, state);
+onState(deviceId, state, retained) {
+  this.recompute(deviceId, state, retained);
 }
 ```
+
+`retained` is true when the state is the broker's stored copy, delivered
+because the plugin (re)subscribed — at start or after a reconnect — and false
+for a live report. A retained state can be hours old, so don't take its
+arrival as a new reading. Callbacks written as `onState(deviceId, state)` keep
+working.
 
 This needs a broader broker ACL than a normal plugin:
 `allow_sub = ["homecore/devices/+/state"]`.
@@ -632,7 +644,7 @@ the change, so the UI and the audit log can say so.
 | `onConnect()` | Connected. Register devices, enable management |
 | `onCommand(deviceId, payload)` | A command for one of your devices |
 | `onAction(action, params, ctx, caller)` | A capability action; `ctx` only when streaming, `caller` optional |
-| `onState(deviceId, state)` | A device you subscribed to changed |
+| `onState(deviceId, state, retained)` | A device you subscribed to changed; `retained` is the MQTT retain flag |
 | `onSetConfig(config)` | A structured config write |
 | `onApiAccess(url, key, scopes)` | homeCore sent REST access (every start) |
 | `onLogLevel(level)` | An operator changed the log level (`trace` to `error`) |
