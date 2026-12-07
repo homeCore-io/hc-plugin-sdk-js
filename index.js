@@ -1216,16 +1216,23 @@ class PluginBase {
     }
   }
 
-  /**
-   * Log a plugin handler's failure, with its stack, and answer the request
-   * with an error that names the action, as the Rust SDK does after a panic.
-   */
-  _handlerFailed(action, requestId, err) {
+  /** Log a plugin handler's failure with its stack. */
+  _logHandlerError(action, requestId, err) {
     console.error(
       `[${this.pluginId}] The handler for ${action} failed (request ${requestId}):`,
       err,
     );
-    this._respond(requestId, { error: `the plugin failed while handling ${action}` });
+  }
+
+  /**
+   * Log a plugin handler's failure, with its stack, and answer the request
+   * with an error that names the action and carries the error's message, as
+   * the Rust SDK does after a panic.
+   */
+  _handlerFailed(action, requestId, err) {
+    this._logHandlerError(action, requestId, err);
+    const message = (err instanceof Error ? err.message : String(err)).slice(0, 500);
+    this._respond(requestId, { error: `the plugin failed while handling ${action}: ${message}` });
   }
 
   _routeManagementCmd(cmd, requestId) {
@@ -1432,20 +1439,31 @@ class PluginBase {
       result = this.onAction(cmd.action, params, null, caller);
     } catch (err) {
       upload.remove(sentFile);
-      this._handlerFailed(cmd.action, requestId, err);
+      this._logHandlerError(cmd.action, requestId, err);
+      this._respond(requestId, { error: `action failed: ${err.message || err}` });
       return;
     }
 
-    // A rejection, or a result that cannot be sent, is answered too.
     Promise.resolve(result)
-      .then((value) => {
-        if (value == null) {
-          this._respond(requestId, { error: `unknown action: ${cmd.action}` });
-        } else {
-          this._respond(requestId, { extra: value });
-        }
-      })
-      .catch((err) => this._handlerFailed(cmd.action, requestId, err))
+      .then(
+        (value) => {
+          // A result that cannot be sent (a BigInt, a cycle) is answered too,
+          // rather than becoming an unhandled rejection with no reply.
+          try {
+            if (value == null) {
+              this._respond(requestId, { error: `unknown action: ${cmd.action}` });
+            } else {
+              this._respond(requestId, { extra: value });
+            }
+          } catch (err) {
+            this._handlerFailed(cmd.action, requestId, err);
+          }
+        },
+        (err) => {
+          this._logHandlerError(cmd.action, requestId, err);
+          this._respond(requestId, { error: `action failed: ${err.message || err}` });
+        },
+      )
       .finally(() => upload.remove(sentFile));
   }
 

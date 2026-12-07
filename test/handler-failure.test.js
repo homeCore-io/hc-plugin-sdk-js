@@ -35,7 +35,9 @@ class FailingPlugin extends PluginBase {
     }
   }
 
-  onSetConfig() {
+  onSetConfig(config) {
+    // Not an Error: the reply carries String(value), cut to 500 characters.
+    if (config.long) throw 'x'.repeat(600);
     throw new Error('onSetConfig blew up');
   }
 
@@ -104,7 +106,7 @@ describe('a handler that throws or rejects', () => {
     send({ action, request_id: 'x1' });
     await settle();
     expect(reply('x1')).toEqual([{
-      request_id: 'x1', status: 'error', error: `the plugin failed while handling ${action}`,
+      request_id: 'x1', status: 'error', error: `action failed: ${message}`,
     }]);
     expect(loggedWithStack(message)).toBe(true);
     send({ action: 'fine', request_id: 'x2' });
@@ -118,7 +120,9 @@ describe('a handler that throws or rejects', () => {
     send({ action: 'unsendable', request_id: 'u1' });
     await settle();
     expect(reply('u1')).toEqual([{
-      request_id: 'u1', status: 'error', error: 'the plugin failed while handling unsendable',
+      request_id: 'u1',
+      status: 'error',
+      error: 'the plugin failed while handling unsendable: Do not know how to serialize a BigInt',
     }]);
     expect(unhandled).toEqual([]);
   });
@@ -130,7 +134,7 @@ describe('a handler that throws or rejects', () => {
     send({ request_id: 'r1', action: 'boom_sync', upload: { id, size: 6, name: 'x.json' } });
     await settle();
     expect(reply('r1')).toEqual([{
-      request_id: 'r1', status: 'error', error: 'the plugin failed while handling boom_sync',
+      request_id: 'r1', status: 'error', error: 'action failed: sync handler blew up',
     }]);
     expect(plugin.files).toHaveLength(1);
     await settle();
@@ -141,11 +145,21 @@ describe('a handler that throws or rejects', () => {
     setup();
     expect(() => send({ action: 'set_config', request_id: 's1', config: { a: 1 } })).not.toThrow();
     expect(reply('s1')).toEqual([{
-      request_id: 's1', status: 'error', error: 'the plugin failed while handling set_config',
+      request_id: 's1', status: 'error', error: 'the plugin failed while handling set_config: onSetConfig blew up',
     }]);
     expect(loggedWithStack('onSetConfig blew up')).toBe(true);
     send({ action: 'ping', request_id: 's2' });
     expect(reply('s2')).toEqual([{ request_id: 's2', status: 'ok' }]);
+  });
+
+  test('a thrown value that is not an Error is sent as a string, cut to 500 characters', () => {
+    setup();
+    send({ action: 'set_config', request_id: 's3', config: { long: true } });
+    expect(reply('s3')).toEqual([{
+      request_id: 's3',
+      status: 'error',
+      error: `the plugin failed while handling set_config: ${'x'.repeat(500)}`,
+    }]);
   });
 
   test('api_access whose hook rejects keeps the grant and answers ok, as Rust does', async () => {

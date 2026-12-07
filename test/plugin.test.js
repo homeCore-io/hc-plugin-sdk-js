@@ -662,7 +662,7 @@ describe('capability actions', () => {
     await new Promise((r) => setImmediate(r));
     const resp = responses().pop();
     expect(resp.status).toBe('error');
-    expect(resp.error).toBe('the plugin failed while handling boom');
+    expect(resp.error).toMatch(/handler exploded/);
   });
 
   test('get_config answers with the `data` key core reads', () => {
