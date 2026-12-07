@@ -1191,7 +1191,29 @@ class PluginBase {
       return;
     }
     const requestId = cmd.request_id;
+    // A plugin handler that throws (onSetConfig, say) must still answer the
+    // request, or core waits out its timeout, and must not escape into
+    // mqtt.js's message handling.
+    try {
+      this._routeManagementCmd(cmd, requestId);
+    } catch (err) {
+      this._handlerFailed(cmd.action, requestId, err);
+    }
+  }
 
+  /**
+   * Log a plugin handler's failure, with its stack, and answer the request
+   * with an error that names the action, as the Rust SDK does after a panic.
+   */
+  _handlerFailed(action, requestId, err) {
+    console.error(
+      `[${this.pluginId}] The handler for ${action} failed (request ${requestId}):`,
+      err,
+    );
+    this._respond(requestId, { error: `the plugin failed while handling ${action}` });
+  }
+
+  _routeManagementCmd(cmd, requestId) {
     switch (cmd.action) {
       case 'ping':
         this._respond(requestId);
@@ -1340,11 +1362,13 @@ class PluginBase {
       const hook = this.onApiAccess(access.url, key, scopes);
       if (hook && typeof hook.catch === 'function') {
         hook.catch((err) => {
-          console.error(`[${this.pluginId}] onApiAccess failed:`, err && err.message);
+          console.error(`[${this.pluginId}] onApiAccess failed:`, err);
         });
       }
     } catch (err) {
-      console.error(`[${this.pluginId}] onApiAccess failed:`, err && err.message);
+      // The grant is kept and answered ok, as the Rust SDK does when its
+      // api_access hook panics.
+      console.error(`[${this.pluginId}] onApiAccess failed:`, err);
     }
     const waiters = this._apiAccessWaiters;
     this._apiAccessWaiters = [];
@@ -1393,24 +1417,21 @@ class PluginBase {
       result = this.onAction(cmd.action, params, null, caller);
     } catch (err) {
       upload.remove(sentFile);
-      this._respond(requestId, { error: `action failed: ${err.message || err}` });
+      this._handlerFailed(cmd.action, requestId, err);
       return;
     }
 
-    Promise.resolve(result).then(
-      (value) => {
-        upload.remove(sentFile);
+    // A rejection, or a result that cannot be sent, is answered too.
+    Promise.resolve(result)
+      .then((value) => {
         if (value == null) {
           this._respond(requestId, { error: `unknown action: ${cmd.action}` });
         } else {
           this._respond(requestId, { extra: value });
         }
-      },
-      (err) => {
-        upload.remove(sentFile);
-        this._respond(requestId, { error: `action failed: ${err.message || err}` });
-      },
-    );
+      })
+      .catch((err) => this._handlerFailed(cmd.action, requestId, err))
+      .finally(() => upload.remove(sentFile));
   }
 
   /** Run a streaming action and answer `accepted` straight away. */
@@ -1440,9 +1461,18 @@ class PluginBase {
       .then(() => this.onAction(declared.id, params, ctx, caller))
       .then(
         () => ctx._finalize(null),
-        (err) => ctx._finalize(err),
+        (err) => {
+          console.error(
+            `[${this.pluginId}] The streaming action ${declared.id} failed (request ${requestId}):`,
+            err,
+          );
+          ctx._finalize(err);
+        },
       )
-      .then(() => {
+      .catch((err) => {
+        console.error(`[${this.pluginId}] Could not end the stream ${requestId}:`, err);
+      })
+      .finally(() => {
         this._activeStreams.delete(requestId);
         // The stream has ended: the file it was sent is done with.
         upload.remove(sentFile);

@@ -366,7 +366,11 @@ async onAction(action, params, ctx) {
 }
 ```
 
-Handlers may be async — the SDK awaits them.
+Handlers may be async — the SDK awaits them. A handler that throws, or whose
+promise rejects, is logged with its stack and answered with
+`{status: "error", error: "the plugin failed while handling <action>"}`, so
+homeCore is not left waiting; the same goes for `onSetConfig`. A streaming
+action that throws ends its stream with an `error` event.
 
 ### Actions that take a while
 
