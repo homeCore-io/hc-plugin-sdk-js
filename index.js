@@ -45,6 +45,7 @@ const upload = require('./lib/upload');
 const supervised = require('./lib/supervised');
 const stopping = require('./lib/stopping');
 const connection = require('./lib/connection');
+const { SubscriptionAnswers } = require('./lib/subscriptions');
 
 /**
  * mqtt.js's reconnect wait. While the broker refuses the login it is
@@ -65,7 +66,7 @@ const END_LIMIT_MS = 700;
  * operator which SDK to rebuild against; it is not what core checks
  * compatibility on.
  */
-const SDK_VERSION = '0.4.9';
+const SDK_VERSION = '0.4.10';
 
 /**
  * The wire protocol this SDK speaks, which is core's hc-types version. Core
@@ -150,6 +151,14 @@ class PluginBase {
     // Connects, replaced connections and a refused login, for the heartbeat
     // and the connection notices.
     this._connection = new connection.ConnectionHealth(this.notices);
+    // The broker's answer to each subscription, and the subscription_refused
+    // notice when it says no.
+    this._subscriptions = new SubscriptionAnswers(
+      this.notices,
+      (message) => console.error(`[${this.pluginId}] ${message}`),
+    );
+    // Devices whose state subscribeState asked for, so a reconnect asks again.
+    this._stateSubscriptions = new Set();
     this._droppedCommands = 0;
     // Free-form, plugin-specific facts for whoever is troubleshooting, sent
     // on every heartbeat. See setDiagnostic.
@@ -313,11 +322,13 @@ class PluginBase {
    * @param {string} deviceId
    */
   subscribeState(deviceId) {
+    this._stateSubscriptions.add(deviceId);
     if (this._client) this._client.subscribe(`homecore/devices/${deviceId}/state`, { qos: 1 });
   }
 
   /** Stop receiving state for a device. */
   unsubscribeState(deviceId) {
+    this._stateSubscriptions.delete(deviceId);
     if (this._client) this._client.unsubscribe(`homecore/devices/${deviceId}/state`);
   }
 
@@ -1079,6 +1090,13 @@ class PluginBase {
       for (const deviceId of this._devices) {
         this._client.subscribe(`homecore/devices/${deviceId}/cmd`, { qos: 1 });
       }
+      // Likewise the state subscriptions. mqtt.js resubscribes only what the
+      // broker accepted, so without this a refused one would never be asked
+      // for again, and the subscription_refused notice would clear on the
+      // next connect while the plugin still hears nothing.
+      for (const deviceId of this._stateSubscriptions) {
+        this._client.subscribe(`homecore/devices/${deviceId}/state`, { qos: 1 });
+      }
       this._republishAlerts();
       if (this._managementEnabled) {
         this._client.subscribe(`homecore/plugins/${this.pluginId}/manage/cmd`, { qos: 1 });
@@ -1159,6 +1177,25 @@ class PluginBase {
 
     this._client.on('reconnect', () => {
       console.log(`[${this.pluginId}] Reconnecting…`);
+    });
+
+    // Read the broker's answer to every subscription on this client, mqtt.js's
+    // own resubscription after a reconnect included.
+    this._subscriptions.watch(this._client);
+
+    // mqtt.js leaves Nagle's algorithm on (its TCP stream is a plain
+    // net.createConnection), so a message sent while an earlier one is
+    // unacknowledged waits for that ACK, which the broker delays up to 40 ms:
+    // anything faster than about 20 messages a second goes out in late
+    // batches. Each connection gets a new socket. mqtt.connect() has already
+    // made the first; each later one is made just before its CONNECT goes out.
+    const noDelay = () => {
+      const stream = this._client.stream;
+      if (stream && typeof stream.setNoDelay === 'function') stream.setNoDelay(true);
+    };
+    noDelay();
+    this._client.on('packetsend', (packet) => {
+      if (packet && packet.cmd === 'connect') noDelay();
     });
 
     return this._client;

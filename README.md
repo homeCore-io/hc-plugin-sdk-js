@@ -244,7 +244,14 @@ keeps taking this plugin's place"); it clears after 5 minutes without one. A
 login the broker refuses raises the error notice `login_refused`, and the SDK
 keeps retrying, 2 s after the first refusal and doubling up to a minute
 apart; a successful connect clears it and resets the pace. A disconnect the
-plugin asked for (`stop()`) never counts as replaced.
+plugin asked for (`stop()`) never counts as replaced. A subscription the
+broker refuses (one homeCore's Mosquitto permissions don't allow) is logged
+and raises the error notice `subscription_refused`, naming the topics: nothing
+on them reaches the plugin. Every subscription on the connection is checked,
+the SDK's own, mqtt.js's after a reconnect, and any you make on the client
+`run()` returns. A topic accepted later leaves the notice, and it clears when
+none is left. Each new connection asks for every subscription again, and the
+notice stands until the broker's answers say otherwise.
 
 **Diagnostics** are free-form facts for someone troubleshooting from a
 distance. homeCore passes them through unchanged and shows them on the
@@ -527,7 +534,9 @@ arrival as a new reading. Callbacks written as `onState(deviceId, state)` keep
 working.
 
 This needs a broader broker ACL than a normal plugin:
-`allow_sub = ["homecore/devices/+/state"]`.
+`allow_sub = ["homecore/devices/+/state"]`. Without it the broker refuses the
+subscription and the plugin shows the `subscription_refused` notice. The SDK
+asks for each `subscribeState` device again on every connect.
 
 ## Remote config
 
