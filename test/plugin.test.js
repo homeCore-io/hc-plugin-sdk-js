@@ -534,6 +534,19 @@ describe('notices', () => {
     expect(mockClient.publish.mock.calls.length).toBe(before);
   });
 
+  test("setting its notices keeps the SDK's own", () => {
+    // subscription_refused is raised only when the broker answers; a plugin
+    // replacing its own notices must not wipe it meanwhile.
+    const plugin = managed();
+    plugin.notices.raise(PluginNotice.error('subscription_refused', 'refused'));
+    plugin.notices.raise(PluginNotice.warning('stale', 'left over'));
+    plugin.notices.set([PluginNotice.info('fresh', 'current')]);
+    const codes = plugin.notices.snapshot().map((n) => n.code).sort();
+    expect(codes).toEqual(['fresh', 'subscription_refused']);
+    plugin.notices.clearAll();
+    expect(plugin.notices.snapshot().map((n) => n.code)).toEqual(['subscription_refused']);
+  });
+
   test('a cleared notice leaves the next heartbeat', () => {
     const plugin = managed();
     plugin.notices.raise(PluginNotice.error('gone', 'transient'));
