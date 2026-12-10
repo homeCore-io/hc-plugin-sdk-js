@@ -29,7 +29,7 @@
  */
 
 const {
-  PluginBase, PluginNotice, Capabilities, Action, RequiresRole,
+  PluginBase, PluginNotice, Capabilities, Action, RequiresRole, localId,
 } = require('../index');
 
 // Stand-ins for a real network sweep.
@@ -40,7 +40,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 class DiscoveryPlugin extends PluginBase {
   constructor(options) {
-    super({ pluginId: 'plugin.discovery_demo_js', ...options });
+    super({ pluginId: 'plugin.discovery-demo-js', ...options });
     this.hubHost = null;
   }
 
@@ -98,12 +98,20 @@ class DiscoveryPlugin extends PluginBase {
       // The result is merged into the response, whose "status" says whether
       // the action succeeded, so the result can't use that key.
       if (!this.hubHost) return { outcome: 'nothing to forget' };
-      this.unregisterDevice(`hub_${HUBS_THAT_ANSWER[this.hubHost]}`);
+      this.unregisterDevice(this._hubDeviceId(HUBS_THAT_ANSWER[this.hubHost]));
       this.hubHost = null;
       this._refreshNotices();
       return { outcome: 'forgotten' };
     }
     return null; // not ours — the SDK answers "unknown action"
+  }
+
+  /**
+   * A hub's device id: the SDK adds this plugin's instance to a local id built
+   * from the hub's serial (`HUB-A1B2` → `discovery-demo-js.hub_hub-a1b2`).
+   */
+  _hubDeviceId(serial) {
+    return this.deviceId(localId(['hub', serial]));
   }
 
   /** A streaming action: report as it goes, and stay cancelable. */
@@ -129,7 +137,7 @@ class DiscoveryPlugin extends PluginBase {
 
       found += 1;
       this.hubHost = host;
-      const deviceId = `hub_${serial}`;
+      const deviceId = this._hubDeviceId(serial);
       this.registerDeviceFull(deviceId, `Hub ${serial}`, { deviceType: 'switch' });
       this.publishAvailability(deviceId, true);
       this.publishState(deviceId, { on: false });
