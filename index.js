@@ -48,7 +48,14 @@ const stopping = require('./lib/stopping');
 const connection = require('./lib/connection');
 const { SubscriptionAnswers } = require('./lib/subscriptions');
 const deviceIds = require('./lib/device_id');
-const { deviceTopic, parseDeviceTopic, isTransitionCopy } = deviceIds;
+const {
+  deviceTopic, parseDeviceTopic, isTransitionCopy, instanceOf, validInstance,
+  validLocalId, localId, deviceIdFor, DEVICE_TOPICS, LOCAL_ID_MAX, INSTANCE_MAX,
+} = deviceIds;
+const splitDeviceId = deviceIds.split;
+const { PluginUi, UiSlot, UiError } = ui;
+const { SUPERVISED_ENV } = supervised;
+const { DuplicatePluginError, INSTANCE_ID } = connection;
 
 /**
  * mqtt.js's reconnect wait. While the broker refuses the login it is
@@ -69,7 +76,7 @@ const END_LIMIT_MS = 700;
  * operator which SDK to rebuild against; it is not what core checks
  * compatibility on.
  */
-const SDK_VERSION = '0.4.11';
+const SDK_VERSION = '0.4.13';
 
 /**
  * The wire protocol this SDK speaks, which is core's hc-types version. Core
@@ -1660,21 +1667,25 @@ function isPlainObject(v) {
 }
 
 module.exports = {
+  // Plain names only, never `key: other.value`: Node finds a CommonJS
+  // module's exports for `import { Action } from …` by reading this object
+  // literal, and it stops at the first entry that is not a plain name
+  // (0.4.12 lost every export after `instanceOf`). test/esm-exports.test.js.
   PluginBase,
   // Device ids and their topics
-  instanceOf: deviceIds.instanceOf,
-  validInstance: deviceIds.validInstance,
-  validLocalId: deviceIds.validLocalId,
-  splitDeviceId: deviceIds.split,
-  deviceTopic: deviceIds.deviceTopic,
-  parseDeviceTopic: deviceIds.parseDeviceTopic,
+  instanceOf,
+  validInstance,
+  validLocalId,
+  splitDeviceId,
+  deviceTopic,
+  parseDeviceTopic,
   // TRANSITION(plugin-identity): goes when core stops doubling commands.
-  isTransitionCopy: deviceIds.isTransitionCopy,
-  localId: deviceIds.localId,
-  deviceIdFor: deviceIds.deviceIdFor,
-  DEVICE_TOPICS: deviceIds.DEVICE_TOPICS,
-  LOCAL_ID_MAX: deviceIds.LOCAL_ID_MAX,
-  INSTANCE_MAX: deviceIds.INSTANCE_MAX,
+  isTransitionCopy,
+  localId,
+  deviceIdFor,
+  DEVICE_TOPICS,
+  LOCAL_ID_MAX,
+  INSTANCE_MAX,
   // Notices
   PluginNotice,
   PluginNotices,
@@ -1698,16 +1709,16 @@ module.exports = {
   ApiAccess,
   // The plugin's own screens
   ui,
-  PluginUi: ui.PluginUi,
-  UiSlot: ui.UiSlot,
-  UiError: ui.UiError,
+  PluginUi,
+  UiSlot,
+  UiError,
   // Device persistence
   scopedSnapshotPath,
   // Stopping with the homeCore that started it
-  SUPERVISED_ENV: supervised.SUPERVISED_ENV,
+  SUPERVISED_ENV,
   // Connection health
-  DuplicatePluginError: connection.DuplicatePluginError,
-  INSTANCE_ID: connection.INSTANCE_ID,
+  DuplicatePluginError,
+  INSTANCE_ID,
   // Versions reported in the heartbeat
   SDK_VERSION,
   PROTOCOL_VERSION,
