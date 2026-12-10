@@ -8,7 +8,7 @@ jest.mock('mqtt');
 
 const fs = require('fs');
 const mqtt = require('mqtt');
-const { PluginBase, Capabilities, Action } = require('../index');
+const { PluginBase, Capabilities, Action, deviceTopic } = require('../index');
 
 afterEach(() => require('../lib/connection').liveIds.clear());
 
@@ -210,7 +210,7 @@ describe('onState is told whether a state was retained', () => {
   const deliver = (deviceId, state, retain) => {
     const handler = mockClient.on.mock.calls.find(([e]) => e === 'message')[1];
     const payload = Buffer.from(JSON.stringify(state));
-    handler(`homecore/devices/${deviceId}/state`, payload, { cmd: 'publish', retain, payload });
+    handler(deviceTopic(deviceId, 'state'), payload, { cmd: 'publish', retain, payload });
   };
 
   test('true for a retained delivery, false for a live one', () => {

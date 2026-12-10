@@ -79,7 +79,7 @@ describe('PluginBase', () => {
     plugin.run();
     plugin.registerDeviceTyped('light.01', 'One', 'light');
     expect(mockClient.subscribe).toHaveBeenCalledWith(
-      'homecore/devices/light.01/cmd',
+      'homecore/devices/light/01/cmd',
       { qos: 1 },
     );
     expect(mockClient.subscribe).not.toHaveBeenCalledWith(
@@ -96,7 +96,7 @@ describe('PluginBase', () => {
     const connectHandler = mockClient.on.mock.calls.find(([e]) => e === 'connect')[1];
     connectHandler();
     expect(mockClient.subscribe).toHaveBeenCalledWith(
-      'homecore/devices/light.01/cmd',
+      'homecore/devices/light/01/cmd',
       { qos: 1 },
     );
   });
@@ -119,7 +119,7 @@ describe('PluginBase', () => {
     plugin.run();
     plugin.publishState('light.01', { on: true, brightness_pct: 80 });
     expect(mockClient.publish).toHaveBeenCalledWith(
-      'homecore/devices/light.01/state',
+      'homecore/devices/light/01/state',
       JSON.stringify({ on: true, brightness_pct: 80 }),
       { retain: true, qos: 1 },
       expect.any(Function),
@@ -133,7 +133,7 @@ describe('PluginBase', () => {
       change: { kind: 'external', source: 'wall_switch' },
     });
     expect(mockClient.publish).toHaveBeenCalledWith(
-      'homecore/devices/light.01/state',
+      'homecore/devices/light/01/state',
       JSON.stringify({
         on: true,
         _hc: { change: { kind: 'external', source: 'wall_switch' } },
@@ -148,7 +148,7 @@ describe('PluginBase', () => {
     plugin.run();
     plugin.publishStatePartial('light.01', { brightness_pct: 40 });
     expect(mockClient.publish).toHaveBeenCalledWith(
-      'homecore/devices/light.01/state/partial',
+      'homecore/devices/light/01/state/partial',
       JSON.stringify({ brightness_pct: 40 }),
       { retain: false, qos: 1 },
       expect.any(Function),
@@ -174,7 +174,7 @@ describe('PluginBase', () => {
       },
     );
     expect(mockClient.publish).toHaveBeenCalledWith(
-      'homecore/devices/light.01/state',
+      'homecore/devices/light/01/state',
       JSON.stringify({
         on: true,
         _hc: {
@@ -253,21 +253,21 @@ describe('PluginBase', () => {
 
     expect(mockClient.publish).toHaveBeenNthCalledWith(
       1,
-      'homecore/devices/sensor.01/state',
+      'homecore/devices/sensor/01/state',
       '',
       { retain: true, qos: 1 },
       expect.any(Function),
     );
     expect(mockClient.publish).toHaveBeenNthCalledWith(
       2,
-      'homecore/devices/sensor.01/availability',
+      'homecore/devices/sensor/01/availability',
       '',
       { retain: true, qos: 1 },
       expect.any(Function),
     );
     expect(mockClient.publish).toHaveBeenNthCalledWith(
       3,
-      'homecore/devices/sensor.01/schema',
+      'homecore/devices/sensor/01/schema',
       '',
       { retain: true, qos: 1 },
       expect.any(Function),
@@ -286,7 +286,7 @@ describe('PluginBase', () => {
     plugin.run();
     plugin.publishAvailability('light.01', true);
     expect(mockClient.publish).toHaveBeenCalledWith(
-      'homecore/devices/light.01/availability',
+      'homecore/devices/light/01/availability',
       'online',
       { retain: true, qos: 1 },
       expect.any(Function),
@@ -298,7 +298,7 @@ describe('PluginBase', () => {
     plugin.run();
     plugin.publishAvailability('light.01', false);
     expect(mockClient.publish).toHaveBeenCalledWith(
-      'homecore/devices/light.01/availability',
+      'homecore/devices/light/01/availability',
       'offline',
       { retain: true, qos: 1 },
       expect.any(Function),
@@ -327,7 +327,7 @@ describe('PluginBase', () => {
     plugin.subscribeCommands('light.01');
     const messageHandler = mockClient.on.mock.calls.find(([e]) => e === 'message')[1];
     messageHandler(
-      'homecore/devices/light.01/cmd',
+      'homecore/devices/light/01/cmd',
       Buffer.from(JSON.stringify({ on: true })),
     );
     expect(plugin.commands).toHaveLength(1);
@@ -339,7 +339,7 @@ describe('PluginBase', () => {
     plugin.run();
     plugin.subscribeCommands('light.01');
     const messageHandler = mockClient.on.mock.calls.find(([e]) => e === 'message')[1];
-    messageHandler('homecore/devices/light.01/cmd', Buffer.from('not-json'));
+    messageHandler('homecore/devices/light/01/cmd', Buffer.from('not-json'));
     expect(plugin.commands).toHaveLength(1);
     expect(plugin.commands[0].payload).toHaveProperty('raw');
   });
@@ -348,7 +348,7 @@ describe('PluginBase', () => {
     const plugin = new TestPlugin();
     plugin.run();
     const messageHandler = mockClient.on.mock.calls.find(([e]) => e === 'message')[1];
-    messageHandler('homecore/devices/light.01/state', Buffer.from('{}'));
+    messageHandler('homecore/devices/light/01/state', Buffer.from('{}'));
     expect(plugin.commands).toHaveLength(0);
   });
 
@@ -439,7 +439,7 @@ describe('device isolation', () => {
     const plugin = new TestPlugin();
     plugin.run();
     plugin.registerDeviceTyped('light.mine', 'Mine', 'light');
-    handlerFor()('homecore/devices/light.theirs/cmd', Buffer.from('{"on":true}'));
+    handlerFor()('homecore/devices/light/theirs/cmd', Buffer.from('{"on":true}'));
     expect(plugin.commands).toHaveLength(0);
   });
 
@@ -448,9 +448,9 @@ describe('device isolation', () => {
     plugin.run();
     plugin.registerDeviceTyped('light.01', 'One', 'light');
     plugin.unregisterDevice('light.01');
-    handlerFor()('homecore/devices/light.01/cmd', Buffer.from('{"on":true}'));
+    handlerFor()('homecore/devices/light/01/cmd', Buffer.from('{"on":true}'));
     expect(plugin.commands).toHaveLength(0);
-    expect(mockClient.unsubscribe).toHaveBeenCalledWith('homecore/devices/light.01/cmd');
+    expect(mockClient.unsubscribe).toHaveBeenCalledWith('homecore/devices/light/01/cmd');
   });
 });
 
@@ -1392,9 +1392,9 @@ describe('stop', () => {
 
     const said = mockClient.publish.mock.calls.map(([t, p, o]) => `${t} ${p} retain=${!!o.retain}`);
     expect(said).toEqual([
-      'homecore/devices/heat.a/state {"on":false} retain=true',
-      'homecore/devices/light.a/availability offline retain=true',
-      'homecore/devices/light.b/availability offline retain=true',
+      'homecore/devices/heat/a/state {"on":false} retain=true',
+      'homecore/devices/light/a/availability offline retain=true',
+      'homecore/devices/light/b/availability offline retain=true',
       'homecore/plugins/plugin.test/status offline retain=true',
     ]);
     expect(mockClient.end).toHaveBeenCalledTimes(1);
@@ -1412,7 +1412,7 @@ describe('stop', () => {
     throws.onStop = () => { throw new Error('hook failed'); };
     await throws.stop();
     expect(mockClient.publish).toHaveBeenCalledWith(
-      'homecore/devices/light.a/availability', 'offline', expect.anything(), expect.anything());
+      'homecore/devices/light/a/availability', 'offline', expect.anything(), expect.anything());
 
     mockClient.publish.mockClear();
     const hangs = new Stopper();

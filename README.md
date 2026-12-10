@@ -76,9 +76,10 @@ class MyLight extends PluginBase {
   onConnect() {
     // Register here, not in the constructor: this runs again after a reconnect.
     this.enableManagement({ version: '1.0.0', configPath });
-    this.registerDeviceFull('light.01', 'Desk Lamp', { deviceType: 'light' });
-    this.publishAvailability('light.01', true);
-    this.publishState('light.01', { on: false, brightness_pct: 0 });
+    const lamp = this.deviceId('desk_lamp'); // 'mylight.desk_lamp' for plugin.mylight
+    this.registerDeviceFull(lamp, 'Desk Lamp', { deviceType: 'light' });
+    this.publishAvailability(lamp, true);
+    this.publishState(lamp, { on: false, brightness_pct: 0 });
   }
 
   onCommand(deviceId, payload) {
@@ -136,6 +137,35 @@ Four consequences worth internalising:
    or a declared action, `{"action": "toggle"}` — never `{"command": …}`.
    `{"on": true}` restores the last level. See "Names and units" in
    `core/docs/plugin-development.md`.
+
+## Device ids
+
+A device id is `<instance>.<local id>`: the instance is your plugin as homeCore
+named it at install (`plugin.hue` → `hue`), the local id is yours, unique
+within the plugin. `this.deviceId(local)` builds it and throws on a local id
+outside `a-z 0-9 _ -` (starting with a letter or digit, at most 64). Build the
+local id from the device's permanent upstream identity — serial, MAC,
+hub-assigned number, never a display name — with `localId([...parts])`, which
+makes each part safe and returns `null` rather than cutting an id short:
+
+```javascript
+const { localId } = require('homecore-plugin-sdk');
+const id = this.deviceId(localId([hub.serial, 'light', light.uniqueId]));
+```
+
+A device's topics follow its id: `hue.abc` is in its plugin's branch,
+`homecore/devices/hue/abc/state`, `…/cmd` and the rest. The SDK builds every
+topic for you (`deviceTopic(id, kind)` and `parseDeviceTopic(topic)` are
+exported for anything else). An id without an instance (`hue_abc`) keeps the
+flat topics, `homecore/devices/hue_abc/…`, so existing plugins are unchanged.
+
+<!-- TRANSITION(plugin-identity): this paragraph goes with previousId, once every plugin is on the new ids. -->
+Moving a device from an old flat id to the new shape: register it under the
+new id with `registerDeviceFull(newId, name, { …, previousId: oldId })`.
+homeCore renames the device — rules, history, scenes — the first time it sees
+it, and the SDK stops counting the old id as one of the plugin's devices, so
+`reconcileDevices` never unregisters it. `previousId` is a transition aid and
+goes once every plugin is on the new ids.
 
 ## Installing it into homeCore
 
@@ -289,7 +319,7 @@ async onCommand(deviceId, payload) {
 }
 ```
 
-It goes to `homecore/devices/{id}/cmd/result` as
+It goes to the device's `cmd/result` topic as
 `{"ok": bool, "code"?: string, "message"?: string}`, QoS 1, not retained.
 
 ## Alerts — what needs attention about a device
@@ -534,7 +564,8 @@ arrival as a new reading. Callbacks written as `onState(deviceId, state)` keep
 working.
 
 This needs a broader broker ACL than a normal plugin:
-`allow_sub = ["homecore/devices/+/state"]`. Without it the broker refuses the
+`allow_sub = ["homecore/devices/+/state"]`, plus `homecore/devices/+/+/state`
+for devices whose id has an instance. Without it the broker refuses the
 subscription and the plugin shows the `subscription_refused` notice. The SDK
 asks for each `subscribeState` device again on every connect.
 
@@ -601,7 +632,8 @@ byte and its contents.
 
 | Method | Purpose |
 |---|---|
-| `registerDeviceFull(id, name, { deviceType, area, capabilities })` | Register. Everything optional but id and name |
+| `deviceId(local)` | `<instance>.<local>` for one of this plugin's devices; throws on an unsafe local id |
+| `registerDeviceFull(id, name, { deviceType, area, capabilities, previousId })` | Register. Everything optional but id and name; `previousId` renames a device from its old id |
 | `registerDeviceTyped(id, name, deviceType, area)` | Register against a built-in type |
 | `registerDevice(id, name, capabilities, area)` | Register with an explicit JSON Schema |
 | `registerDeviceSchema(id, schema)` | Publish a schema separately |

@@ -8,7 +8,7 @@
  *
  * class MyLightPlugin extends PluginBase {
  *   constructor() {
- *     super({ pluginId: 'plugin.my_light' });
+ *     super({ pluginId: 'plugin.mylight' });
  *   }
  *
  *   onCommand(deviceId, payload) {
@@ -17,7 +17,8 @@
  *   }
  *
  *   onConnect() {
- *     this.registerDevice('light.01', 'My Light', {
+ *     // 'mylight.desk' — its topics are homecore/devices/mylight/desk/…
+ *     this.registerDevice(this.deviceId('desk'), 'My Light', {
  *       on: { type: 'boolean' },
  *       brightness_pct: { type: 'number', minimum: 0, maximum: 100 },
  *     });
@@ -46,6 +47,8 @@ const supervised = require('./lib/supervised');
 const stopping = require('./lib/stopping');
 const connection = require('./lib/connection');
 const { SubscriptionAnswers } = require('./lib/subscriptions');
+const deviceIds = require('./lib/device_id');
+const { deviceTopic, parseDeviceTopic, isTransitionCopy } = deviceIds;
 
 /**
  * mqtt.js's reconnect wait. While the broker refuses the login it is
@@ -170,6 +173,26 @@ class PluginBase {
   // ---------------------------------------------------------------------------
 
   /**
+   * The device id for one of this plugin's devices: its instance and the local
+   * id (`abc` → `hue.abc` for `plugin.hue`). Such a device's topics are in the
+   * plugin's branch, `homecore/devices/hue/abc/…`. Build the local id with
+   * `localId([...])` from the device's permanent upstream identity.
+   *
+   * @param {string} local - `a-z 0-9 _ -`, starting with a letter or digit, at most 64.
+   * @returns {string}
+   * @throws {Error} when the local id (or this plugin's instance) is not valid.
+   */
+  deviceId(local) {
+    const id = deviceIds.deviceIdFor(this.pluginId, local);
+    if (id === null) {
+      throw new Error(
+        `not a valid local device id: ${JSON.stringify(local)} (a-z 0-9 _ -, at most 64)`,
+      );
+    }
+    return id;
+  }
+
+  /**
    * Publish a device state update (retained, QoS 1).
    *
    * @param {string} deviceId - Canonical homeCore device identifier.
@@ -178,7 +201,7 @@ class PluginBase {
    * @param {object} [options.change] - `_hc.change` payload describing provenance.
    */
   publishState(deviceId, state, options = {}) {
-    const topic   = `homecore/devices/${deviceId}/state`;
+    const topic   = deviceTopic(deviceId, 'state');
     const payload = JSON.stringify(this._withStateChangeMetadata(state, options.change));
     this._publish(topic, payload, { retain: true, qos: 1 });
   }
@@ -228,9 +251,9 @@ class PluginBase {
    * @param {string} deviceId - Stable unique device identifier.
    */
   unregisterDevice(deviceId) {
-    this._publish(`homecore/devices/${deviceId}/state`, '', { retain: true, qos: 1 });
-    this._publish(`homecore/devices/${deviceId}/availability`, '', { retain: true, qos: 1 });
-    this._publish(`homecore/devices/${deviceId}/schema`, '', { retain: true, qos: 1 });
+    this._publish(deviceTopic(deviceId, 'state'), '', { retain: true, qos: 1 });
+    this._publish(deviceTopic(deviceId, 'availability'), '', { retain: true, qos: 1 });
+    this._publish(deviceTopic(deviceId, 'schema'), '', { retain: true, qos: 1 });
     const topic = `homecore/plugins/${this.pluginId}/unregister`;
     const payload = JSON.stringify({ device_id: deviceId });
     this._publish(topic, payload, { qos: 1 });
@@ -253,7 +276,7 @@ class PluginBase {
 
   /** Stop receiving commands for one device. */
   unsubscribeCommands(deviceId) {
-    if (this._client) this._client.unsubscribe(`homecore/devices/${deviceId}/cmd`);
+    if (this._client) this._client.unsubscribe(deviceTopic(deviceId, 'cmd'));
   }
 
   /**
@@ -317,19 +340,20 @@ class PluginBase {
    * other plugins. Updates arrive on {@link PluginBase#onState}.
    *
    * The broker ACL has to allow it: such a plugin needs
-   * `allow_sub = ["homecore/devices/+/state"]`, broader than a typical plugin's.
+   * `allow_sub = ["homecore/devices/+/state"]` (and `homecore/devices/+/+/state`
+   * for a device whose id has an instance), broader than a typical plugin's.
    *
    * @param {string} deviceId
    */
   subscribeState(deviceId) {
     this._stateSubscriptions.add(deviceId);
-    if (this._client) this._client.subscribe(`homecore/devices/${deviceId}/state`, { qos: 1 });
+    if (this._client) this._client.subscribe(deviceTopic(deviceId, 'state'), { qos: 1 });
   }
 
   /** Stop receiving state for a device. */
   unsubscribeState(deviceId) {
     this._stateSubscriptions.delete(deviceId);
-    if (this._client) this._client.unsubscribe(`homecore/devices/${deviceId}/state`);
+    if (this._client) this._client.unsubscribe(deviceTopic(deviceId, 'state'));
   }
 
   /**
@@ -343,7 +367,7 @@ class PluginBase {
    * @param {object} [options.change] - `_hc.change` payload describing provenance.
    */
   publishStatePartial(deviceId, patch, options = {}) {
-    const topic   = `homecore/devices/${deviceId}/state/partial`;
+    const topic   = deviceTopic(deviceId, 'state/partial');
     const payload = JSON.stringify(this._withStateChangeMetadata(patch, options.change));
     this._publish(topic, payload, { retain: false, qos: 1 });
   }
@@ -386,7 +410,7 @@ class PluginBase {
    * @param {boolean} available - `true` for online, `false` for offline.
    */
   publishAvailability(deviceId, available) {
-    const topic   = `homecore/devices/${deviceId}/availability`;
+    const topic   = deviceTopic(deviceId, 'availability');
     const payload = available ? 'online' : 'offline';
     this._publish(topic, payload, { retain: true, qos: 1 });
   }
@@ -404,7 +428,7 @@ class PluginBase {
    * @param {PluginAlert[]} alerts
    */
   setAlerts(deviceId, alerts) {
-    this._publishAlerts(`homecore/devices/${deviceId}/alerts`, alerts);
+    this._publishAlerts(deviceTopic(deviceId, 'alerts'), alerts);
   }
 
   /**
@@ -451,15 +475,29 @@ class PluginBase {
    * @param {string} [opts.deviceType]    - Type name from the device-type catalog.
    * @param {string} [opts.area]          - Room/zone assignment.
    * @param {object} [opts.capabilities]  - JSON Schema object for device attributes.
+   * @param {string} [opts.previousId]    - TRANSITION(plugin-identity): the id this
+   *   device was registered under before ids carried their instance (`hue_abc`,
+   *   now `hue.abc`). Core renames the device, its rules, history and scenes to
+   *   `deviceId` the first time it sees it. Goes when every plugin is on the new ids.
    */
-  registerDeviceFull(deviceId, name, { deviceType, area, capabilities } = {}) {
+  registerDeviceFull(deviceId, name, { deviceType, area, capabilities, previousId } = {}) {
     const topic = `homecore/plugins/${this.pluginId}/register`;
     const msg = { device_id: deviceId, plugin_id: this.pluginId, name };
     if (deviceType !== undefined) msg.device_type = deviceType;
     if (area !== undefined) msg.area = area;
     if (capabilities !== undefined) msg.capabilities = capabilities;
+    // TRANSITION(plugin-identity): the per-device rename; goes with previousId.
+    const previous = typeof previousId === 'string' ? previousId.trim() : '';
+    if (previous) msg.previous_id = previous;
     this._publish(topic, JSON.stringify(msg), { qos: 1 });
     this._trackDevice(deviceId);
+    // TRANSITION(plugin-identity): the old id is renamed by core, not a device
+    // this plugin still has, so reconcileDevices must never unregister it.
+    // Goes with previousId.
+    if (previous && previous !== deviceId && this._devices.has(previous)) {
+      this._devices.delete(previous);
+      if (this._client) this._client.unsubscribe(deviceTopic(previous, 'cmd'));
+    }
   }
 
   /**
@@ -469,7 +507,7 @@ class PluginBase {
    * @param {object} schema   - Capability schema object.
    */
   registerDeviceSchema(deviceId, schema) {
-    const topic = `homecore/devices/${deviceId}/schema`;
+    const topic = deviceTopic(deviceId, 'schema');
     this._publish(topic, JSON.stringify(schema), { retain: true, qos: 1 });
   }
 
@@ -487,7 +525,7 @@ class PluginBase {
   /**
    * Say how a command to `deviceId` went, once you have acted on it.
    *
-   * Publishes `{ok, code?, message?}` to `homecore/devices/{deviceId}/cmd/result`
+   * Publishes `{ok, code?, message?}` to the device's `cmd/result` topic
    * (QoS 1, not retained). homeCore matches it to the latest unconfirmed
    * command to that device: `ok: false` marks the command failed, with
    * `message` shown to the operator; `ok: true` confirms it even when the
@@ -505,7 +543,7 @@ class PluginBase {
     const result = { ok: Boolean(ok) };
     if (code != null) result.code = code;
     if (message != null) result.message = message;
-    this._publish(`homecore/devices/${deviceId}/cmd/result`, JSON.stringify(result), { qos: 1, retain: false });
+    this._publish(deviceTopic(deviceId, 'cmd/result'), JSON.stringify(result), { qos: 1, retain: false });
   }
 
   /**
@@ -1088,14 +1126,14 @@ class PluginBase {
       // broker has forgotten our subscriptions, and onConnect may register the
       // same devices again — idempotent, but this covers lazy registration.
       for (const deviceId of this._devices) {
-        this._client.subscribe(`homecore/devices/${deviceId}/cmd`, { qos: 1 });
+        this._client.subscribe(deviceTopic(deviceId, 'cmd'), { qos: 1 });
       }
       // Likewise the state subscriptions. mqtt.js resubscribes only what the
       // broker accepted, so without this a refused one would never be asked
       // for again, and the subscription_refused notice would clear on the
       // next connect while the plugin still hears nothing.
       for (const deviceId of this._stateSubscriptions) {
-        this._client.subscribe(`homecore/devices/${deviceId}/state`, { qos: 1 });
+        this._client.subscribe(deviceTopic(deviceId, 'state'), { qos: 1 });
       }
       this._republishAlerts();
       if (this._managementEnabled) {
@@ -1106,10 +1144,16 @@ class PluginBase {
     });
 
     this._client.on('message', (topic, message, packet) => {
-      const parts = topic.split('/');
-      // Route homecore/devices/{deviceId}/cmd → onCommand
-      if (parts.length === 4 && parts[0] === 'homecore' && parts[1] === 'devices' && parts[3] === 'cmd') {
-        const deviceId = parts[2];
+      // A device's topics, flat (`homecore/devices/{id}/…`) or in its
+      // instance's branch (`homecore/devices/{instance}/{local}/…`).
+      const dt = parseDeviceTopic(topic);
+      // Route a command for one of this plugin's devices → onCommand
+      if (dt && dt.kind === 'cmd') {
+        // The flat copy core also sends to a device with an instance is never
+        // ours to act on twice.
+        // TRANSITION(plugin-identity): goes when core stops doubling commands.
+        if (isTransitionCopy(dt)) return;
+        const deviceId = dt.deviceId;
         // Belt and braces alongside the per-device subscription: a broker that
         // hands us a topic we did not ask for must not turn into this plugin
         // acting on another plugin's device.
@@ -1125,7 +1169,7 @@ class PluginBase {
       }
 
       // State of a device owned by someone else, for cross-device consumers.
-      if (parts.length === 4 && parts[0] === 'homecore' && parts[1] === 'devices' && parts[3] === 'state') {
+      if (dt && dt.kind === 'state') {
         let state;
         try {
           state = JSON.parse(message.toString());
@@ -1135,7 +1179,7 @@ class PluginBase {
         // The broker's retained copy (at subscribe or after a reconnect) can be
         // hours old; say so, so a consumer does not take it as a new report.
         if (state && typeof state === 'object') {
-          this.onState(parts[2], state, Boolean(packet && packet.retain));
+          this.onState(dt.deviceId, state, Boolean(packet && packet.retain));
         }
         return;
       }
@@ -1579,7 +1623,7 @@ class PluginBase {
     const isNew = !this._devices.has(deviceId);
     this._devices.add(deviceId);
     if (isNew && this._client) {
-      this._client.subscribe(`homecore/devices/${deviceId}/cmd`, { qos: 1 });
+      this._client.subscribe(deviceTopic(deviceId, 'cmd'), { qos: 1 });
     }
   }
 
@@ -1617,6 +1661,20 @@ function isPlainObject(v) {
 
 module.exports = {
   PluginBase,
+  // Device ids and their topics
+  instanceOf: deviceIds.instanceOf,
+  validInstance: deviceIds.validInstance,
+  validLocalId: deviceIds.validLocalId,
+  splitDeviceId: deviceIds.split,
+  deviceTopic: deviceIds.deviceTopic,
+  parseDeviceTopic: deviceIds.parseDeviceTopic,
+  // TRANSITION(plugin-identity): goes when core stops doubling commands.
+  isTransitionCopy: deviceIds.isTransitionCopy,
+  localId: deviceIds.localId,
+  deviceIdFor: deviceIds.deviceIdFor,
+  DEVICE_TOPICS: deviceIds.DEVICE_TOPICS,
+  LOCAL_ID_MAX: deviceIds.LOCAL_ID_MAX,
+  INSTANCE_MAX: deviceIds.INSTANCE_MAX,
   // Notices
   PluginNotice,
   PluginNotices,
