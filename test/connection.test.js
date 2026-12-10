@@ -7,7 +7,7 @@
 jest.mock('mqtt');
 
 const mqtt = require('mqtt');
-const { PluginBase, DuplicatePluginError, INSTANCE_ID } = require('../index');
+const { PluginBase, DuplicatePluginError, INSTANCE_ID, deviceTopic } = require('../index');
 const { PluginNotices } = require('../lib/notices');
 const connection = require('../lib/connection');
 
@@ -333,7 +333,7 @@ describe('a refused login', () => {
 // ── dropped commands ─────────────────────────────────────────────────────
 
 describe('dropped commands', () => {
-  const send = (id) => handler('message')(`homecore/devices/${id}/cmd`, Buffer.from('{"on":true}'));
+  const send = (id) => handler('message')(deviceTopic(id, 'cmd'), Buffer.from('{"on":true}'));
 
   test('a throwing or rejecting onCommand is counted and does not escape', async () => {
     const p = new Plugin();
@@ -361,7 +361,7 @@ describe('publishCommandResult', () => {
     p.publishCommandResult('light.01', true);
     p.publishCommandResult('light.01', false, { code: 'unreachable', message: 'The bridge did not answer.' });
     const calls = mockClient.publish.mock.calls.filter(([t]) => t.endsWith('/cmd/result'));
-    expect(calls[0][0]).toBe('homecore/devices/light.01/cmd/result');
+    expect(calls[0][0]).toBe('homecore/devices/light/01/cmd/result');
     expect(JSON.parse(calls[0][1])).toEqual({ ok: true });
     expect(calls[0][2]).toEqual({ qos: 1, retain: false });
     expect(JSON.parse(calls[1][1])).toEqual({

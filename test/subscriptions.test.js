@@ -262,7 +262,7 @@ describe('against a broker', () => {
   const refusedNow = () => plugin.notices.has(SUBSCRIPTION_REFUSED_CODE);
 
   test('a refused subscription raises the notice naming that topic, and logs it', async () => {
-    broker.refuse.add('homecore/devices/other.sensor/state');
+    broker.refuse.add('homecore/devices/other/sensor/state');
     plugin = new Plugin({ pluginId: 'plugin.sub_test', brokerPort: broker.port });
     plugin.onConnect = () => {
       plugin.registerDevice('light.01', 'One', {});
@@ -272,14 +272,14 @@ describe('against a broker', () => {
     await until(refusedNow, 'the notice');
     const n = plugin.notices.snapshot().find((x) => x.code === SUBSCRIPTION_REFUSED_CODE);
     expect(n.message).toBe(
-      "The broker refused this plugin's subscription to homecore/devices/other.sensor/state: "
+      "The broker refused this plugin's subscription to homecore/devices/other/sensor/state: "
       + 'nothing on those topics reaches the plugin.',
     );
     expect(console.error).toHaveBeenCalledWith(expect.stringMatching(
-      /^\[plugin\.sub_test\] The broker refused this plugin's subscription: .*homecore\/devices\/other\.sensor\/state/,
+      /^\[plugin\.sub_test\] The broker refused this plugin's subscription: .*homecore\/devices\/other\/sensor\/state/,
     ));
     // The command topic was accepted and is not named.
-    expect(plugin._subscriptions.refused).toEqual(new Set(['homecore/devices/other.sensor/state']));
+    expect(plugin._subscriptions.refused).toEqual(new Set(['homecore/devices/other/sensor/state']));
   });
 
   test('mqtt.js\'s own resubscription after a reconnect is checked, and the set starts over', async () => {
@@ -307,7 +307,7 @@ describe('against a broker', () => {
   });
 
   test('a refused state subscription is asked for again on each connect', async () => {
-    const state = 'homecore/devices/other.sensor/state';
+    const state = 'homecore/devices/other/sensor/state';
     broker.refuse.add(state);
     plugin = new Plugin({ pluginId: 'plugin.sub_test', brokerPort: broker.port });
     plugin.run();

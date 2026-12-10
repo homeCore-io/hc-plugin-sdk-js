@@ -30,7 +30,9 @@
 
 const { PluginBase } = require('../index');
 
-const DEVICE_ID = 'light.virtual_js_01';
+// The light's local id. this.deviceId() adds the plugin's instance, so with
+// plugin.virtual-js its device id is `virtual-js.virtual_01`.
+const LOCAL_ID = 'virtual_01';
 const CAPABILITIES = {
   on:             { type: 'boolean' },
   brightness_pct: { type: 'number', minimum: 0, maximum: 100 },
@@ -38,7 +40,8 @@ const CAPABILITIES = {
 
 class VirtualLightPlugin extends PluginBase {
   constructor(options = {}) {
-    super({ pluginId: options.id || 'plugin.virtual_js', ...options });
+    super({ pluginId: options.id || 'plugin.virtual-js', ...options });
+    this.lightId = this.deviceId(LOCAL_ID);
     this._on = false;
     // The last level, kept while off so {"on": true} restores it.
     this._levelPct = 50;
@@ -73,9 +76,9 @@ class VirtualLightPlugin extends PluginBase {
   }
 
   onConnect() {
-    this.registerDevice(DEVICE_ID, 'Virtual Light (Node.js)', CAPABILITIES, 'living_room');
-    this.publishAvailability(DEVICE_ID, true);
-    this.publishState(DEVICE_ID, this._state());
+    this.registerDevice(this.lightId, 'Virtual Light (Node.js)', CAPABILITIES, 'living_room');
+    this.publishAvailability(this.lightId, true);
+    this.publishState(this.lightId, this._state());
     this.publishPluginStatus('active');
 
     console.log(`[${this.pluginId}] Device registered — initial state:`, this._state());
@@ -87,7 +90,7 @@ class VirtualLightPlugin extends PluginBase {
       this._on       = !this._on;
       this._levelPct = (this._levelPct % 100) + 10;
       console.log(`[${this.pluginId}] Periodic tick — state:`, this._state());
-      this.publishState(DEVICE_ID, this._state());
+      this.publishState(this.lightId, this._state());
     }, 5000);
   }
 
@@ -119,7 +122,7 @@ const plugin = new VirtualLightPlugin({
 });
 
 console.log('Virtual light plugin starting');
-console.log(`  Device ID : ${DEVICE_ID}`);
+console.log(`  Device ID : ${plugin.lightId}`);
 console.log(`  Broker    : ${plugin.brokerHost}:${plugin.brokerPort}`);
 console.log('Press Ctrl-C to stop');
 
