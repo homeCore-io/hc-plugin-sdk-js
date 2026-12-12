@@ -28,6 +28,8 @@ describe('device ids', () => {
     expect(instanceOf('core.glue')).toBe('core');
     expect(instanceOf('core.mode')).toBe('core');
     expect(instanceOf('hue')).toBe('hue');
+    // A plugin is never core: plugin.core names no instance, as core has it.
+    expect(instanceOf('plugin.core')).toBe('plugin.core');
   });
 
   test('ids are safe everywhere as they are', () => {
@@ -137,6 +139,16 @@ describe('a plugin with instance ids', () => {
     expect(p.deviceId('abc')).toBe('hue.abc');
     expect(() => p.deviceId('A b')).toThrow(/not a valid local device id/);
     expect(() => p.deviceId('a'.repeat(LOCAL_ID_MAX + 1))).toThrow();
+  });
+
+  test('deviceId says when it is the plugin id that names no instance', () => {
+    class Core extends Hue {
+      constructor() {
+        super();
+        this.pluginId = 'plugin.core';
+      }
+    }
+    expect(() => new Core().deviceId('abc')).toThrow(/plugin id "plugin.core" names no valid instance/);
   });
 
   test('every topic of an instance id is in the branch', () => {

@@ -201,6 +201,12 @@ class PluginBase {
    * @throws {Error} when the local id (or this plugin's instance) is not valid.
    */
   deviceId(local) {
+    if (!deviceIds.validInstance(deviceIds.instanceOf(this.pluginId))) {
+      throw new Error(
+        `plugin id ${JSON.stringify(this.pluginId)} names no valid instance, so its devices ` +
+          `can have no ids (plugin.<a-z 0-9 ->, at most ${deviceIds.INSTANCE_MAX}, not plugin.core)`,
+      );
+    }
     const id = deviceIds.deviceIdFor(this.pluginId, local);
     if (id === null) {
       throw new Error(
