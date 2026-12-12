@@ -156,16 +156,9 @@ const id = this.deviceId(localId([hub.serial, 'light', light.uniqueId]));
 A device's topics follow its id: `hue.abc` is in its plugin's branch,
 `homecore/devices/hue/abc/state`, `…/cmd` and the rest. The SDK builds every
 topic for you (`deviceTopic(id, kind)` and `parseDeviceTopic(topic)` are
-exported for anything else). An id without an instance (`hue_abc`) keeps the
-flat topics, `homecore/devices/hue_abc/…`, so existing plugins are unchanged.
-
-<!-- TRANSITION(plugin-identity): this paragraph goes with previousId, once every plugin is on the new ids. -->
-Moving a device from an old flat id to the new shape: register it under the
-new id with `registerDeviceFull(newId, name, { …, previousId: oldId })`.
-homeCore renames the device — rules, history, scenes — the first time it sees
-it, and the SDK stops counting the old id as one of the plugin's devices, so
-`reconcileDevices` never unregisters it. `previousId` is a transition aid and
-goes once every plugin is on the new ids.
+exported for anything else). An id that is not `<instance>.<local id>` has no
+topics: every `registerDevice*`, `subscribeCommands` and `subscribeState`
+throws for one, before anything is sent.
 
 ## Installing it into homeCore
 
@@ -564,8 +557,7 @@ arrival as a new reading. Callbacks written as `onState(deviceId, state)` keep
 working.
 
 This needs a broader broker ACL than a normal plugin:
-`allow_sub = ["homecore/devices/+/state"]`, plus `homecore/devices/+/+/state`
-for devices whose id has an instance. Without it the broker refuses the
+`allow_sub = ["homecore/devices/+/+/state"]`. Without it the broker refuses the
 subscription and the plugin shows the `subscription_refused` notice. The SDK
 asks for each `subscribeState` device again on every connect.
 
@@ -633,7 +625,7 @@ byte and its contents.
 | Method | Purpose |
 |---|---|
 | `deviceId(local)` | `<instance>.<local>` for one of this plugin's devices; throws on an unsafe local id |
-| `registerDeviceFull(id, name, { deviceType, area, capabilities, previousId })` | Register. Everything optional but id and name; `previousId` renames a device from its old id |
+| `registerDeviceFull(id, name, { deviceType, area, capabilities })` | Register. Everything optional but id and name |
 | `registerDeviceTyped(id, name, deviceType, area)` | Register against a built-in type |
 | `registerDevice(id, name, capabilities, area)` | Register with an explicit JSON Schema |
 | `registerDeviceSchema(id, schema)` | Publish a schema separately |

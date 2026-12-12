@@ -1044,9 +1044,9 @@ describe('alerts', () => {
 
   test('setAlerts publishes the whole list retained', () => {
     const plugin = started();
-    plugin.setAlerts('wled_1', [new PluginAlert('firmware_update', 'out', { key: '17.0.0' })]);
+    plugin.setAlerts('wled.1', [new PluginAlert('firmware_update', 'out', { key: '17.0.0' })]);
     expect(alertPublishes()).toEqual([[
-      'homecore/devices/wled_1/alerts',
+      'homecore/devices/wled/1/alerts',
       JSON.stringify([{ topic: 'firmware_update', key: '17.0.0', reason: 'out' }]),
       { retain: true, qos: 1 },
     ]]);
@@ -1063,27 +1063,27 @@ describe('alerts', () => {
 
   test('an empty list clears: it is published, and forgotten', () => {
     const plugin = started();
-    plugin.setAlerts('wled_1', [new PluginAlert('firmware_update', 'out')]);
-    plugin.setAlerts('wled_1', []);
+    plugin.setAlerts('wled.1', [new PluginAlert('firmware_update', 'out')]);
+    plugin.setAlerts('wled.1', []);
     // The empty list goes out — it is what clears the retained message.
     expect(alertPublishes().at(-1)).toEqual([
-      'homecore/devices/wled_1/alerts', '[]', { retain: true, qos: 1 },
+      'homecore/devices/wled/1/alerts', '[]', { retain: true, qos: 1 },
     ]);
     expect(plugin._alerts.size).toBe(0);
   });
 
   test('the last list per topic is held', () => {
     const plugin = started();
-    plugin.setAlerts('a', [new PluginAlert('k', 'first')]);
-    plugin.setAlerts('a', [new PluginAlert('k', 'second')]);
-    plugin.setAlerts('b', [new PluginAlert('k', 'other')]);
+    plugin.setAlerts('x.a', [new PluginAlert('k', 'first')]);
+    plugin.setAlerts('x.a', [new PluginAlert('k', 'second')]);
+    plugin.setAlerts('x.b', [new PluginAlert('k', 'other')]);
     plugin.setPluginAlerts([new PluginAlert('p', 'mine')]);
     const held = Object.fromEntries(
       [...plugin._alerts].map(([t, p]) => [t, JSON.parse(p)[0].reason]),
     );
     expect(held).toEqual({
-      'homecore/devices/a/alerts': 'second',
-      'homecore/devices/b/alerts': 'other',
+      'homecore/devices/x/a/alerts': 'second',
+      'homecore/devices/x/b/alerts': 'other',
       'homecore/plugins/plugin.test/alerts': 'mine',
     });
   });
@@ -1092,16 +1092,16 @@ describe('alerts', () => {
     // A restarted core's broker has forgotten its retained messages; an alert
     // set an hour ago must not vanish because core did.
     const plugin = started();
-    plugin.setAlerts('wled_1', [new PluginAlert('firmware_update', 'out')]);
-    plugin.setAlerts('gone', [new PluginAlert('x', 'y')]);
-    plugin.setAlerts('gone', []);
+    plugin.setAlerts('wled.1', [new PluginAlert('firmware_update', 'out')]);
+    plugin.setAlerts('x.gone', [new PluginAlert('x', 'y')]);
+    plugin.setAlerts('x.gone', []);
     mockClient.publish.mockClear();
 
     const connectHandler = mockClient.on.mock.calls.find(([e]) => e === 'connect')[1];
     connectHandler(); // first connect
     connectHandler(); // a reconnect
     const once = [
-      'homecore/devices/wled_1/alerts',
+      'homecore/devices/wled/1/alerts',
       JSON.stringify([{ topic: 'firmware_update', reason: 'out' }]),
       { retain: true, qos: 1 },
     ];

@@ -49,10 +49,21 @@ const connection = require('./lib/connection');
 const { SubscriptionAnswers } = require('./lib/subscriptions');
 const deviceIds = require('./lib/device_id');
 const {
-  deviceTopic, parseDeviceTopic, isTransitionCopy, instanceOf, validInstance,
+  deviceTopic, parseDeviceTopic, notADeviceId, instanceOf, validInstance,
   validLocalId, localId, deviceIdFor, DEVICE_TOPICS, LOCAL_ID_MAX, INSTANCE_MAX,
 } = deviceIds;
 const splitDeviceId = deviceIds.split;
+
+/**
+ * Refuse an id that is not `<instance>.<local id>`: core would refuse its
+ * registration, and it has no topics to publish or subscribe on.
+ *
+ * @param {*} deviceId
+ * @throws {Error}
+ */
+function requireDeviceId(deviceId) {
+  if (!splitDeviceId(deviceId)) throw new Error(notADeviceId(deviceId));
+}
 const { PluginUi, UiSlot, UiError } = ui;
 const { SUPERVISED_ENV } = supervised;
 const { DuplicatePluginError, INSTANCE_ID } = connection;
@@ -220,8 +231,11 @@ class PluginBase {
    * @param {string} name           - Human-readable label.
    * @param {object} capabilities   - JSON Schema object for device attributes.
    * @param {string|null} [area]    - Optional room/zone assignment.
+   * @throws {Error} for a `deviceId` that is not `<instance>.<local id>`;
+   *   nothing is sent.
    */
   registerDevice(deviceId, name, capabilities, area = null) {
+    requireDeviceId(deviceId);
     const topic   = `homecore/plugins/${this.pluginId}/register`;
     const payload = JSON.stringify({ device_id: deviceId, plugin_id: this.pluginId, name, area, capabilities });
     this._publish(topic, payload, { qos: 1 });
@@ -243,8 +257,11 @@ class PluginBase {
    * @param {string}      name       - Human-readable label.
    * @param {string}      deviceType - Type name from the device-type catalog.
    * @param {string|null} [area]     - Optional room/zone assignment.
+   * @throws {Error} for a `deviceId` that is not `<instance>.<local id>`;
+   *   nothing is sent.
    */
   registerDeviceTyped(deviceId, name, deviceType, area = null) {
+    requireDeviceId(deviceId);
     const topic   = `homecore/plugins/${this.pluginId}/register`;
     const payload = JSON.stringify({ device_id: deviceId, plugin_id: this.pluginId, name, area, device_type: deviceType });
     this._publish(topic, payload, { qos: 1 });
@@ -276,8 +293,10 @@ class PluginBase {
    * register.
    *
    * @param {string} deviceId
+   * @throws {Error} for a `deviceId` that is not `<instance>.<local id>`.
    */
   subscribeCommands(deviceId) {
+    requireDeviceId(deviceId);
     this._trackDevice(deviceId);
   }
 
@@ -347,12 +366,14 @@ class PluginBase {
    * other plugins. Updates arrive on {@link PluginBase#onState}.
    *
    * The broker ACL has to allow it: such a plugin needs
-   * `allow_sub = ["homecore/devices/+/state"]` (and `homecore/devices/+/+/state`
-   * for a device whose id has an instance), broader than a typical plugin's.
+   * `allow_sub = ["homecore/devices/+/+/state"]`, broader than a typical
+   * plugin's.
    *
    * @param {string} deviceId
+   * @throws {Error} for a `deviceId` that is not `<instance>.<local id>`.
    */
   subscribeState(deviceId) {
+    requireDeviceId(deviceId);
     this._stateSubscriptions.add(deviceId);
     if (this._client) this._client.subscribe(deviceTopic(deviceId, 'state'), { qos: 1 });
   }
@@ -482,29 +503,18 @@ class PluginBase {
    * @param {string} [opts.deviceType]    - Type name from the device-type catalog.
    * @param {string} [opts.area]          - Room/zone assignment.
    * @param {object} [opts.capabilities]  - JSON Schema object for device attributes.
-   * @param {string} [opts.previousId]    - TRANSITION(plugin-identity): the id this
-   *   device was registered under before ids carried their instance (`hue_abc`,
-   *   now `hue.abc`). Core renames the device, its rules, history and scenes to
-   *   `deviceId` the first time it sees it. Goes when every plugin is on the new ids.
+   * @throws {Error} for a `deviceId` that is not `<instance>.<local id>`;
+   *   nothing is sent.
    */
-  registerDeviceFull(deviceId, name, { deviceType, area, capabilities, previousId } = {}) {
+  registerDeviceFull(deviceId, name, { deviceType, area, capabilities } = {}) {
+    requireDeviceId(deviceId);
     const topic = `homecore/plugins/${this.pluginId}/register`;
     const msg = { device_id: deviceId, plugin_id: this.pluginId, name };
     if (deviceType !== undefined) msg.device_type = deviceType;
     if (area !== undefined) msg.area = area;
     if (capabilities !== undefined) msg.capabilities = capabilities;
-    // TRANSITION(plugin-identity): the per-device rename; goes with previousId.
-    const previous = typeof previousId === 'string' ? previousId.trim() : '';
-    if (previous) msg.previous_id = previous;
     this._publish(topic, JSON.stringify(msg), { qos: 1 });
     this._trackDevice(deviceId);
-    // TRANSITION(plugin-identity): the old id is renamed by core, not a device
-    // this plugin still has, so reconcileDevices must never unregister it.
-    // Goes with previousId.
-    if (previous && previous !== deviceId && this._devices.has(previous)) {
-      this._devices.delete(previous);
-      if (this._client) this._client.unsubscribe(deviceTopic(previous, 'cmd'));
-    }
   }
 
   /**
@@ -1151,15 +1161,19 @@ class PluginBase {
     });
 
     this._client.on('message', (topic, message, packet) => {
-      // A device's topics, flat (`homecore/devices/{id}/…`) or in its
-      // instance's branch (`homecore/devices/{instance}/{local}/…`).
+      // A device's topics: `homecore/devices/{instance}/{local}/…`.
       const dt = parseDeviceTopic(topic);
+      if (!dt && topic.startsWith('homecore/devices/')) {
+        // Nothing this plugin subscribes to has another shape; a broker that
+        // hands one over anyway is worth knowing about.
+        console.warn(
+          `[${this.pluginId}] ignoring a message on ${topic}: not a device topic `
+          + '(homecore/devices/<instance>/<local id>/<kind>)',
+        );
+        return;
+      }
       // Route a command for one of this plugin's devices → onCommand
       if (dt && dt.kind === 'cmd') {
-        // The flat copy core also sends to a device with an instance is never
-        // ours to act on twice.
-        // TRANSITION(plugin-identity): goes when core stops doubling commands.
-        if (isTransitionCopy(dt)) return;
         const deviceId = dt.deviceId;
         // Belt and braces alongside the per-device subscription: a broker that
         // hands us a topic we did not ask for must not turn into this plugin
@@ -1679,8 +1693,6 @@ module.exports = {
   splitDeviceId,
   deviceTopic,
   parseDeviceTopic,
-  // TRANSITION(plugin-identity): goes when core stops doubling commands.
-  isTransitionCopy,
   localId,
   deviceIdFor,
   DEVICE_TOPICS,
