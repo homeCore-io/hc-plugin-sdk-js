@@ -506,8 +506,14 @@ class PluginBase {
    * @throws {Error} for a `deviceId` that is not `<instance>.<local id>`;
    *   nothing is sent.
    */
-  registerDeviceFull(deviceId, name, { deviceType, area, capabilities } = {}) {
+  registerDeviceFull(deviceId, name, { deviceType, area, capabilities, previousId } = {}) {
     requireDeviceId(deviceId);
+    if (previousId !== undefined) {
+      // homeCore no longer renames a device from an id it had before.
+      console.warn(
+        `[${this.pluginId}] registerDeviceFull: previousId is no longer supported and was not sent (${deviceId})`,
+      );
+    }
     const topic = `homecore/plugins/${this.pluginId}/register`;
     const msg = { device_id: deviceId, plugin_id: this.pluginId, name };
     if (deviceType !== undefined) msg.device_type = deviceType;

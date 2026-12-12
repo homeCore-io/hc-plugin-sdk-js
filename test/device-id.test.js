@@ -222,14 +222,20 @@ describe('a plugin with instance ids', () => {
     expect(published('homecore/devices/hue/abc/availability').map(([, b]) => b)).toEqual(['offline']);
   });
 
-  test('a registration carries no previous_id', () => {
-    const p = new Hue();
-    p.run();
-    p.registerDeviceFull('hue.abc', 'A', { deviceType: 'light', previousId: 'hue_abc' });
-    const [[, body]] = published('homecore/plugins/plugin.hue/register');
-    expect(JSON.parse(body)).toEqual({
-      device_id: 'hue.abc', plugin_id: 'plugin.hue', name: 'A', device_type: 'light',
-    });
+  test('a registration carries no previous_id, and passing one is warned about', () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const p = new Hue();
+      p.run();
+      p.registerDeviceFull('hue.abc', 'A', { deviceType: 'light', previousId: 'hue_abc' });
+      const [[, body]] = published('homecore/plugins/plugin.hue/register');
+      expect(JSON.parse(body)).toEqual({
+        device_id: 'hue.abc', plugin_id: 'plugin.hue', name: 'A', device_type: 'light',
+      });
+      expect(warn.mock.calls.some(([m]) => /previousId is no longer supported/.test(m))).toBe(true);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   test('a snapshot entry that is not a device id is dropped with a warning', () => {
