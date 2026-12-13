@@ -87,7 +87,7 @@ const END_LIMIT_MS = 700;
  * operator which SDK to rebuild against; it is not what core checks
  * compatibility on.
  */
-const SDK_VERSION = '0.4.14';
+const SDK_VERSION = '0.4.15';
 
 /**
  * The wire protocol this SDK speaks, which is core's hc-types version. Core
@@ -102,6 +102,20 @@ const PROTOCOL_VERSION = '0.1.5';
  * Subclasses must override {@link PluginBase#onCommand} and optionally
  * {@link PluginBase#onConnect}.  Call {@link PluginBase#run} to connect.
  */
+/**
+ * A partial that takes attribute names out of the device's stored state:
+ * `{ _hc: { remove: [...] } }`, for `publishStatePartial`. For names a plugin
+ * no longer publishes (moved to the shared vocabulary): homeCore keeps a
+ * `null` in a partial as a null, so sending the old name as `null` would
+ * leave it there.
+ *
+ * @param {string[]} names
+ * @returns {object}
+ */
+function removalPatch(names) {
+  return { _hc: { remove: [...names] } };
+}
+
 class PluginBase {
   /**
    * @param {object} options
@@ -391,12 +405,14 @@ class PluginBase {
   }
 
   /**
-   * Publish a partial state update (JSON merge-patch, QoS 1, not retained).
+   * Publish a partial state update (QoS 1, not retained): only the keys
+   * given. A `null` is kept as a null (a value the device can't read now);
+   * to take keys out, send `removalPatch(names)`.
    *
    * Use this for high-frequency sensors that send diffs rather than full state.
    *
    * @param {string} deviceId - Canonical homeCore device identifier.
-   * @param {object} patch    - Attributes to merge into the current state.
+   * @param {object} patch    - Attributes to set in the current state.
    * @param {object} [options] - Optional publish metadata.
    * @param {object} [options.change] - `_hc.change` payload describing provenance.
    */
@@ -1698,6 +1714,7 @@ module.exports = {
   // literal, and it stops at the first entry that is not a plain name
   // (0.4.12 lost every export after `instanceOf`). test/esm-exports.test.js.
   PluginBase,
+  removalPatch,
   // Device ids and their topics
   instanceOf,
   validInstance,

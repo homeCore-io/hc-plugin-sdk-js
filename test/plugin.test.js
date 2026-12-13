@@ -1858,3 +1858,9 @@ describe('set_log_level', () => {
     expect(heard).toEqual(['error']);
   });
 });
+
+
+test('removalPatch names the keys homeCore removes', () => {
+  const { removalPatch } = require('../index');
+  expect(removalPatch(['temp_c', 'temp_f'])).toEqual({ _hc: { remove: ['temp_c', 'temp_f'] } });
+});
