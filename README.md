@@ -641,7 +641,8 @@ here it is one.
 | Method | Purpose |
 |---|---|
 | `publishState(id, state)` | Full state, retained |
-| `publishStatePartial(id, patch)` | Merge-patch — only the keys given |
+| `publishStatePartial(id, patch)` | Only the keys given; a `null` stays a null |
+| `removalPatch(names)` | A partial that removes names you no longer publish |
 | `publishStateForCommand(id, state, cmd, fallbackSource)` | Full state, with provenance from the command |
 | `publishStatePartialForCommand(...)` | The partial equivalent |
 
