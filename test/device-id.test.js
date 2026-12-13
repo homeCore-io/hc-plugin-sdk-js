@@ -13,7 +13,6 @@ const {
   splitDeviceId,
   deviceTopic,
   parseDeviceTopic,
-  isTransitionCopy,
   localId,
   deviceIdFor,
   DEVICE_TOPICS,
@@ -29,6 +28,8 @@ describe('device ids', () => {
     expect(instanceOf('core.glue')).toBe('core');
     expect(instanceOf('core.mode')).toBe('core');
     expect(instanceOf('hue')).toBe('hue');
+    // A plugin is never core: plugin.core names no instance, as core has it.
+    expect(instanceOf('plugin.core')).toBe('plugin.core');
   });
 
   test('ids are safe everywhere as they are', () => {
@@ -46,21 +47,19 @@ describe('device ids', () => {
     expect(validLocalId('a\n')).toBe(false);
   });
 
-  test('a device topic reads back in either shape', () => {
-    const t = (s) => {
-      const d = parseDeviceTopic(s);
-      return d && [d.deviceId, d.kind, d.branch];
-    };
-    expect(t('homecore/devices/hue/x/state')).toEqual(['hue.x', 'state', true]);
-    expect(t('homecore/devices/hue/x/state/partial')).toEqual(['hue.x', 'state/partial', true]);
-    expect(t('homecore/devices/hue/x/cmd/result')).toEqual(['hue.x', 'cmd/result', true]);
-    expect(t('homecore/devices/hue_x/cmd')).toEqual(['hue_x', 'cmd', false]);
-    expect(t('homecore/devices/hue_x/state/partial')).toEqual(['hue_x', 'state/partial', false]);
-    expect(t('homecore/devices/hue_x/cmd/result')).toEqual(['hue_x', 'cmd/result', false]);
+  test('a device topic reads back', () => {
+    const t = (s) => parseDeviceTopic(s);
+    expect(t('homecore/devices/hue/x/state')).toEqual({ deviceId: 'hue.x', kind: 'state' });
+    expect(t('homecore/devices/hue/x/state/partial')).toEqual({ deviceId: 'hue.x', kind: 'state/partial' });
+    expect(t('homecore/devices/hue/x/cmd/result')).toEqual({ deviceId: 'hue.x', kind: 'cmd/result' });
     // A local id that is also a kind's name.
-    expect(t('homecore/devices/hue/state/state')).toEqual(['hue.state', 'state', true]);
-    expect(t('homecore/devices/hue/cmd/cmd/result')).toEqual(['hue.cmd', 'cmd/result', true]);
+    expect(t('homecore/devices/hue/state/state')).toEqual({ deviceId: 'hue.state', kind: 'state' });
+    expect(t('homecore/devices/hue/cmd/cmd/result')).toEqual({ deviceId: 'hue.cmd', kind: 'cmd/result' });
     for (const bad of [
+      // No instance: a device topic always has one.
+      'homecore/devices/hue_x/cmd',
+      'homecore/devices/hue_x/state/partial',
+      'homecore/devices/hue.x/cmd',
       'homecore/devices/state',
       'homecore/devices//state',
       'homecore/devices/+/state',
@@ -76,10 +75,9 @@ describe('device ids', () => {
     }
   });
 
-  test('a device topic is built in the shape its id has', () => {
+  test('a device topic is built in its instance\'s branch', () => {
     expect(deviceTopic('hue.x', 'cmd')).toBe('homecore/devices/hue/x/cmd');
-    expect(deviceTopic('hue_x', 'cmd')).toBe('homecore/devices/hue_x/cmd');
-    for (const id of ['hue.x', 'lutron.10', 'hue_x']) {
+    for (const id of ['hue.x', 'lutron.10', 'hue-2.a_b']) {
       for (const kind of DEVICE_TOPICS) {
         const back = parseDeviceTopic(deviceTopic(id, kind));
         expect([back.deviceId, back.kind]).toEqual([id, kind]);
@@ -87,11 +85,10 @@ describe('device ids', () => {
     }
   });
 
-  // TRANSITION(plugin-identity): goes with isTransitionCopy, when core stops doubling commands.
-  test('only the flat copy of an id with an instance is the transition copy', () => {
-    expect(isTransitionCopy(parseDeviceTopic('homecore/devices/hue.x/cmd'))).toBe(true);
-    expect(isTransitionCopy(parseDeviceTopic('homecore/devices/hue/x/cmd'))).toBe(false);
-    expect(isTransitionCopy(parseDeviceTopic('homecore/devices/hue_x/cmd'))).toBe(false);
+  test('an id without an instance has no topic', () => {
+    for (const bad of ['hue_x', '', 'Hue.x', 'hue.', undefined]) {
+      expect(() => deviceTopic(bad, 'cmd')).toThrow(/not a device id/);
+    }
   });
 
   test('a local id is built safe from parts', () => {
@@ -144,6 +141,16 @@ describe('a plugin with instance ids', () => {
     expect(() => p.deviceId('a'.repeat(LOCAL_ID_MAX + 1))).toThrow();
   });
 
+  test('deviceId says when it is the plugin id that names no instance', () => {
+    class Core extends Hue {
+      constructor() {
+        super();
+        this.pluginId = 'plugin.core';
+      }
+    }
+    expect(() => new Core().deviceId('abc')).toThrow(/plugin id "plugin.core" names no valid instance/);
+  });
+
   test('every topic of an instance id is in the branch', () => {
     const p = new Hue();
     p.run();
@@ -164,34 +171,58 @@ describe('a plugin with instance ids', () => {
     expect(mockClient.publish.mock.calls.some(([t]) => t.startsWith('homecore/devices/hue.abc'))).toBe(false);
   });
 
-  // TRANSITION(plugin-identity): the transition-copy half goes when core stops doubling commands.
-  test('a branch command reaches onCommand as instance.local; the transition copy does not', () => {
+  test('a branch command reaches onCommand as instance.local', () => {
     const p = new Hue();
     p.run();
     p.registerDeviceTyped('hue.abc', 'A', 'light');
     deliver('homecore/devices/hue/abc/cmd', { on: true });
-    deliver('homecore/devices/hue.abc/cmd', { on: true });
     expect(p.commands).toEqual([['hue.abc', { on: true }]]);
   });
 
-  // TRANSITION(plugin-identity): goes with the flat topics.
-  test('a flat id still works on the flat topic', () => {
-    const p = new Hue();
-    p.run();
-    p.registerDeviceTyped('hue_abc', 'A', 'light');
-    expect(mockClient.subscribe).toHaveBeenCalledWith('homecore/devices/hue_abc/cmd', { qos: 1 });
-    deliver('homecore/devices/hue_abc/cmd', { on: false });
-    expect(p.commands).toEqual([['hue_abc', { on: false }]]);
-    p.publishState('hue_abc', { on: false });
-    expect(published('homecore/devices/hue_abc/state')).toHaveLength(1);
+  test('a message on a flat topic is not acted on, and is logged', () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const p = new Hue();
+      p.run();
+      p.registerDeviceTyped('hue.abc', 'A', 'light');
+      deliver('homecore/devices/hue.abc/cmd', { on: true });
+      deliver('homecore/devices/hue_abc/cmd', { on: true });
+      deliver('homecore/devices/sensor_1/state', { t: 20 });
+      expect(p.commands).toEqual([]);
+      expect(p.states).toEqual([]);
+      const said = warn.mock.calls.map(([m]) => m).join('\n');
+      for (const t of ['hue.abc/cmd', 'hue_abc/cmd', 'sensor_1/state']) {
+        expect(said).toContain(`homecore/devices/${t}`);
+      }
+    } finally {
+      warn.mockRestore();
+    }
   });
 
-  test('state of another device arrives in either shape', () => {
+  test.each([
+    ['registerDevice', (p, id) => p.registerDevice(id, 'A', {})],
+    ['registerDeviceTyped', (p, id) => p.registerDeviceTyped(id, 'A', 'light')],
+    ['registerDeviceFull', (p, id) => p.registerDeviceFull(id, 'A')],
+    ['subscribeCommands', (p, id) => p.subscribeCommands(id)],
+    ['subscribeState', (p, id) => p.subscribeState(id)],
+  ])('%s refuses an id without an instance', (_, call) => {
+    const p = new Hue();
+    p.run();
+    for (const bad of ['hue_abc', 'abc', 'Hue.abc', 'hue.A b']) {
+      expect(() => call(p, bad)).toThrow(/not a device id/);
+    }
+    // Nothing went out, and none of them is counted as this plugin's.
+    expect(mockClient.publish).not.toHaveBeenCalled();
+    expect(mockClient.subscribe).not.toHaveBeenCalledWith(
+      expect.stringMatching(/^homecore\/devices\//), expect.anything());
+    expect(p._devices.size).toBe(0);
+  });
+
+  test('state of another device arrives as instance.local', () => {
     const p = new Hue();
     p.run();
     deliver('homecore/devices/lutron/10/state', { on: true });
-    deliver('homecore/devices/sensor_1/state', { t: 20 });
-    expect(p.states).toEqual([['lutron.10', { on: true }], ['sensor_1', { t: 20 }]]);
+    expect(p.states).toEqual([['lutron.10', { on: true }]]);
   });
 
   test('stop marks an instance id offline in its branch', async () => {
@@ -203,28 +234,40 @@ describe('a plugin with instance ids', () => {
     expect(published('homecore/devices/hue/abc/availability').map(([, b]) => b)).toEqual(['offline']);
   });
 
-  // TRANSITION(plugin-identity): this and the next go with previousId.
-  test('previousId is sent as previous_id, and the old id is no longer one of the plugin\'s', () => {
-    const p = new Hue();
-    p.run();
-    p.registerDeviceTyped('hue_abc', 'A', 'light');
-    mockClient.publish.mockClear();
-    p.registerDeviceFull('hue.abc', 'A', { deviceType: 'light', previousId: 'hue_abc' });
-    const [[, body]] = published('homecore/plugins/plugin.hue/register');
-    expect(JSON.parse(body)).toEqual({
-      device_id: 'hue.abc', plugin_id: 'plugin.hue', name: 'A', device_type: 'light', previous_id: 'hue_abc',
-    });
-    expect(mockClient.unsubscribe).toHaveBeenCalledWith('homecore/devices/hue_abc/cmd');
-    // A reconcile never unregisters the renamed id.
-    expect(p.reconcileDevices(['hue.abc']).staleUnregistered).toEqual([]);
-    expect(published('homecore/plugins/plugin.hue/unregister')).toHaveLength(0);
+  test('a registration carries no previous_id, and passing one is warned about', () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const p = new Hue();
+      p.run();
+      p.registerDeviceFull('hue.abc', 'A', { deviceType: 'light', previousId: 'hue_abc' });
+      const [[, body]] = published('homecore/plugins/plugin.hue/register');
+      expect(JSON.parse(body)).toEqual({
+        device_id: 'hue.abc', plugin_id: 'plugin.hue', name: 'A', device_type: 'light',
+      });
+      expect(warn.mock.calls.some(([m]) => /previousId is no longer supported/.test(m))).toBe(true);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
-  test('no previous_id without previousId', () => {
-    const p = new Hue();
-    p.run();
-    p.registerDeviceFull('hue.abc', 'A', { deviceType: 'light', previousId: '  ' });
-    const [[, body]] = published('homecore/plugins/plugin.hue/register');
-    expect(JSON.parse(body)).not.toHaveProperty('previous_id');
+  test('a snapshot entry that is not a device id is dropped with a warning', () => {
+    const fs = require('fs');
+    const os = require('os');
+    const path = require('path');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hc-sdk-snap-'));
+    const file = path.join(dir, '.published-device-ids.plugin.hue.json');
+    fs.writeFileSync(file, JSON.stringify(['hue.abc', 'hue_old']));
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const p = new Hue();
+      p.enableDevicePersistence(file);
+      expect([...p._devices]).toEqual(['hue.abc']);
+      expect(warn.mock.calls.map(([m]) => m).join('\n')).toContain('hue_old');
+      // Rewritten without it, so it is said once.
+      expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual(['hue.abc']);
+    } finally {
+      warn.mockRestore();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
