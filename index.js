@@ -87,7 +87,7 @@ const END_LIMIT_MS = 700;
  * operator which SDK to rebuild against; it is not what core checks
  * compatibility on.
  */
-const SDK_VERSION = '0.4.15';
+const SDK_VERSION = '0.4.16';
 
 /**
  * The wire protocol this SDK speaks, which is core's hc-types version. Core
@@ -383,7 +383,9 @@ class PluginBase {
    * Receive *state* updates for a device this plugin does not own.
    *
    * For cross-device consumers — a thermostat reading sensors that belong to
-   * other plugins. Updates arrive on {@link PluginBase#onState}.
+   * other plugins. Whole states arrive on {@link PluginBase#onState}, and the
+   * partial updates most plugins send between them on
+   * {@link PluginBase#onStatePartial}.
    *
    * The broker ACL has to allow it: such a plugin needs
    * `allow_sub = ["homecore/devices/+/+/state"]`, broader than a typical
@@ -395,13 +397,19 @@ class PluginBase {
   subscribeState(deviceId) {
     requireDeviceId(deviceId);
     this._stateSubscriptions.add(deviceId);
-    if (this._client) this._client.subscribe(deviceTopic(deviceId, 'state'), { qos: 1 });
+    if (this._client) {
+      this._client.subscribe(deviceTopic(deviceId, 'state'), { qos: 1 });
+      this._client.subscribe(deviceTopic(deviceId, 'state/partial'), { qos: 1 });
+    }
   }
 
   /** Stop receiving state for a device. */
   unsubscribeState(deviceId) {
     this._stateSubscriptions.delete(deviceId);
-    if (this._client) this._client.unsubscribe(deviceTopic(deviceId, 'state'));
+    if (this._client) {
+      this._client.unsubscribe(deviceTopic(deviceId, 'state'));
+      this._client.unsubscribe(deviceTopic(deviceId, 'state/partial'));
+    }
   }
 
   /**
@@ -966,6 +974,22 @@ class PluginBase {
   onState(deviceId, state, retained) {}
 
   /**
+   * Part of the state of a device you subscribed to with
+   * {@link PluginBase#subscribeState} changed: only the keys given.
+   *
+   * Apply it to the last whole state {@link PluginBase#onState} gave. A key
+   * whose value is `null` is still there, with no value; keys listed in
+   * `patch._hc.remove` are gone (see `removalPatch`), and `_hc` is never an
+   * attribute. Partials are not retained: on (re)subscribing only the whole
+   * state comes back, so a consumer that needs the current value at once
+   * reads it from homeCore's API.
+   *
+   * @param {string} deviceId
+   * @param {object} patch
+   */
+  onStatePartial(deviceId, patch) {}
+
+  /**
    * Accept a structured `set_config` payload.
    *
    * homeCore sends config as raw text when the operator edits TOML directly,
@@ -1179,6 +1203,7 @@ class PluginBase {
       // next connect while the plugin still hears nothing.
       for (const deviceId of this._stateSubscriptions) {
         this._client.subscribe(deviceTopic(deviceId, 'state'), { qos: 1 });
+        this._client.subscribe(deviceTopic(deviceId, 'state/partial'), { qos: 1 });
       }
       this._republishAlerts();
       if (this._managementEnabled) {
@@ -1229,6 +1254,18 @@ class PluginBase {
         // hours old; say so, so a consumer does not take it as a new report.
         if (state && typeof state === 'object') {
           this.onState(dt.deviceId, state, Boolean(packet && packet.retain));
+        }
+        return;
+      }
+      if (dt && dt.kind === 'state/partial') {
+        let patch;
+        try {
+          patch = JSON.parse(message.toString());
+        } catch {
+          return;
+        }
+        if (patch && typeof patch === 'object' && !Array.isArray(patch)) {
+          this.onStatePartial(dt.deviceId, patch);
         }
         return;
       }
