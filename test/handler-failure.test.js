@@ -242,3 +242,32 @@ describe('onState is told whether a state was retained', () => {
     expect(plugin.seen).toEqual([['sensor.a', { t: 20 }]]);
   });
 });
+
+describe('a followed device\'s partial updates go to onStatePartial', () => {
+  let mockClient;
+
+  beforeEach(() => {
+    mockClient = { on: jest.fn(), subscribe: jest.fn(), unsubscribe: jest.fn(), publish: jest.fn() };
+    mqtt.connect.mockReturnValue(mockClient);
+  });
+  afterEach(() => jest.clearAllMocks());
+
+  test('a partial reaches onStatePartial, never onState', () => {
+    class Consumer extends PluginBase {
+      constructor() { super({ pluginId: 'plugin.test' }); this.whole = []; this.parts = []; }
+      onCommand() {}
+      onState(deviceId, state) { this.whole.push([deviceId, state]); }
+      onStatePartial(deviceId, patch) { this.parts.push([deviceId, patch]); }
+    }
+    const plugin = new Consumer();
+    plugin.run();
+    plugin.subscribeState('sensor.a');
+    const handler = mockClient.on.mock.calls.find(([e]) => e === 'message')[1];
+    const payload = Buffer.from(JSON.stringify({ t: 22 }));
+    handler(deviceTopic('sensor.a', 'state/partial'), payload, { cmd: 'publish', retain: false, payload });
+    expect(plugin.whole).toEqual([]);
+    expect(plugin.parts).toEqual([['sensor.a', { t: 22 }]]);
+    plugin.unsubscribeState('sensor.a');
+    expect(mockClient.unsubscribe).toHaveBeenCalledWith(deviceTopic('sensor.a', 'state/partial'));
+  });
+});

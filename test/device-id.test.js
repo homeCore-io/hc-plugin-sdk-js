@@ -168,6 +168,7 @@ describe('a plugin with instance ids', () => {
     }
     p.subscribeState('lutron.10');
     expect(mockClient.subscribe).toHaveBeenCalledWith('homecore/devices/lutron/10/state', { qos: 1 });
+    expect(mockClient.subscribe).toHaveBeenCalledWith('homecore/devices/lutron/10/state/partial', { qos: 1 });
     expect(mockClient.publish.mock.calls.some(([t]) => t.startsWith('homecore/devices/hue.abc'))).toBe(false);
   });
 
