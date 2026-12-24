@@ -377,4 +377,22 @@ describe('publishCommandResult', () => {
     const calls = mockClient.publish.mock.calls.filter(([t]) => t.endsWith('/cmd/result'));
     expect(calls.map(([, body]) => JSON.parse(body))).toEqual([{ ok: true }, { ok: false }]);
   });
+  test('names the command it answers', () => {
+    const { commandId } = require('../index');
+    const p = new Plugin();
+    p.run();
+    const cmd = { on: true, _hc: { command_id: 'c-1' } };
+    expect(commandId(cmd)).toBe('c-1');
+    expect(commandId({ on: true })).toBeNull();
+    p.publishCommandResult('light.01', true, { command: cmd });
+    p.publishCommandResult('light.01', false, { code: 'busy', commandId: 'c-2' });
+    p.publishStatePartialForCommand('light.01', { on: true }, cmd);
+    const results = mockClient.publish.mock.calls.filter(([t]) => t.endsWith('/cmd/result'));
+    expect(results.map(([, body]) => JSON.parse(body))).toEqual([
+      { ok: true, command_id: 'c-1' },
+      { ok: false, code: 'busy', command_id: 'c-2' },
+    ]);
+    const partial = mockClient.publish.mock.calls.find(([t]) => t.endsWith('/state/partial'));
+    expect(JSON.parse(partial[1])._hc.command_id).toBe('c-1');
+  });
 });

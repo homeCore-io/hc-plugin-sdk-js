@@ -112,6 +112,29 @@ const PROTOCOL_VERSION = '0.1.5';
  * @param {string[]} names
  * @returns {object}
  */
+/**
+ * A command's own id, `_hc.command_id`, as homeCore stamped it; `null` for a
+ * command from a homeCore older than command ids. Read it before queuing the
+ * command, and pass it (or the command) to `publishCommandResult`, so
+ * homeCore settles exactly this command.
+ *
+ * @param {object} command - A command payload from homeCore.
+ * @returns {string|null}
+ */
+function commandId(command) {
+  const hc = command && typeof command === 'object' ? command._hc : null;
+  const id = hc && typeof hc === 'object' ? hc.command_id : null;
+  return typeof id === 'string' ? id : null;
+}
+
+/** `patch` carrying `command`'s id in `_hc`, so homeCore ties it to that command. */
+function withCommandId(patch, command) {
+  const id = commandId(command);
+  if (id == null || !patch || typeof patch !== 'object' || Array.isArray(patch)) return patch;
+  const hc = patch._hc && typeof patch._hc === 'object' ? patch._hc : {};
+  return { ...patch, _hc: { ...hc, command_id: id } };
+}
+
 function removalPatch(names) {
   return { _hc: { remove: [...names] } };
 }
@@ -456,7 +479,8 @@ class PluginBase {
    * @param {string} [fallbackSource] - Source label if the command had no metadata.
    */
   publishStatePartialForCommand(deviceId, patch, commandPayload, fallbackSource = this.pluginId) {
-    this.publishStatePartial(deviceId, patch, {
+    // Carries the command's id, so homeCore confirms that command.
+    this.publishStatePartial(deviceId, withCommandId(patch, commandPayload), {
       change: this.changeFromCommand(commandPayload, fallbackSource),
     });
   }
@@ -578,9 +602,13 @@ class PluginBase {
   /**
    * Say how a command to `deviceId` went, once you have acted on it.
    *
-   * Publishes `{ok, code?, message?}` to the device's `cmd/result` topic
-   * (QoS 1, not retained). homeCore matches it to the latest unconfirmed
-   * command to that device: `ok: false` marks the command failed, with
+   * Publishes `{ok, code?, message?, command_id?}` to the device's
+   * `cmd/result` topic (QoS 1, not retained). Pass the `command` answered (or
+   * its `commandId`, read with `commandId()` before queuing it): homeCore then
+   * settles exactly that command, and ignores an answer for one it no longer
+   * waits on. Without either, homeCore settles the oldest command to the
+   * device it still waits on, which a late answer can get wrong.
+   * `ok: false` marks the command failed, with
    * `message` shown to the operator; `ok: true` confirms it even when the
    * device's state did not change. Optional — a state update after the
    * command also confirms it.
@@ -590,12 +618,16 @@ class PluginBase {
    * @param {object} [opts]
    * @param {string} [opts.code]    - Short machine-readable reason, e.g. 'unreachable'.
    * @param {string} [opts.message] - Plain-language explanation for the operator.
+   * @param {object} [opts.command]   - The command payload answered.
+   * @param {string} [opts.commandId] - The answered command's id, if the command is gone.
    */
   publishCommandResult(deviceId, ok, opts) {
-    const { code = null, message = null } = opts || {};
+    const { code = null, message = null, command = null } = opts || {};
+    const id = (opts && opts.commandId) ?? commandId(command);
     const result = { ok: Boolean(ok) };
     if (code != null) result.code = code;
     if (message != null) result.message = message;
+    if (id != null) result.command_id = id;
     this._publish(deviceTopic(deviceId, 'cmd/result'), JSON.stringify(result), { qos: 1, retain: false });
   }
 
@@ -1752,6 +1784,7 @@ module.exports = {
   // (0.4.12 lost every export after `instanceOf`). test/esm-exports.test.js.
   PluginBase,
   removalPatch,
+  commandId,
   // Device ids and their topics
   instanceOf,
   validInstance,
