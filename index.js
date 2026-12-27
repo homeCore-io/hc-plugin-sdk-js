@@ -127,6 +127,28 @@ function commandId(command) {
   return typeof id === 'string' ? id : null;
 }
 
+/**
+ * The keys homeCore adds to every command for its own bookkeeping: `_hc` (who
+ * sent it, and the command's id) and `correlation_id`. They are not device
+ * attributes; a plugin that reports or refuses keys it does not know must
+ * leave these out, or it complains about every command.
+ */
+const COMMAND_METADATA_KEYS = Object.freeze(['_hc', 'correlation_id']);
+
+/**
+ * What a command asks of the device: the payload without homeCore's own keys
+ * ({@link COMMAND_METADATA_KEYS}). Use this, not the raw payload, when looking
+ * for keys the device cannot take or when passing a command on to a device.
+ * Read `commandId(command)` from the raw payload first.
+ *
+ * @param {object} command - A command payload from homeCore.
+ * @returns {object} A new object; `{}` for anything that is not an object.
+ */
+function commandFields(command) {
+  if (!command || typeof command !== 'object' || Array.isArray(command)) return {};
+  return Object.fromEntries(Object.entries(command).filter(([k]) => !COMMAND_METADATA_KEYS.includes(k)));
+}
+
 /** `patch` carrying `command`'s id in `_hc`, so homeCore ties it to that command. */
 function withCommandId(patch, command) {
   const id = commandId(command);
@@ -1785,6 +1807,8 @@ module.exports = {
   PluginBase,
   removalPatch,
   commandId,
+  commandFields,
+  COMMAND_METADATA_KEYS,
   // Device ids and their topics
   instanceOf,
   validInstance,
