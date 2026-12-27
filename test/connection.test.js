@@ -377,6 +377,15 @@ describe('publishCommandResult', () => {
     const calls = mockClient.publish.mock.calls.filter(([t]) => t.endsWith('/cmd/result'));
     expect(calls.map(([, body]) => JSON.parse(body))).toEqual([{ ok: true }, { ok: false }]);
   });
+  test('gives a command without homeCore\'s own keys', () => {
+    const { commandFields, COMMAND_METADATA_KEYS } = require('../index');
+    const cmd = { on: true, brightness_pct: 40, _hc: { command_id: 'c-1' }, correlation_id: 'r-1' };
+    expect(commandFields(cmd)).toEqual({ on: true, brightness_pct: 40 });
+    expect(cmd).toHaveProperty('_hc');
+    expect(commandFields(null)).toEqual({});
+    expect(commandFields([1])).toEqual({});
+    expect(COMMAND_METADATA_KEYS).toEqual(['_hc', 'correlation_id']);
+  });
   test('names the command it answers', () => {
     const { commandId } = require('../index');
     const p = new Plugin();
