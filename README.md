@@ -6,36 +6,14 @@ Write a [homeCore](https://github.com/homeCore-io/homeCore) plugin in Node.js.
 
 Extend `PluginBase`, say what your devices are, handle commands. The SDK covers
 the MQTT connection, registration, the management protocol, notices, alerts,
-and capability actions.
+capability actions, files sent to an action and the plugin's own screens.
 
-## Installing
-
-Requires Node.js 22 or later. In a homeCore Node.js plugin runtime, a plugin runs on the Node it was built for (24 or 26 today).
-
-### Working inside the homeCore workspace
-
-This is the normal case today. If you cloned the whole workspace — `core/`,
-`plugins/`, `sdks/` side by side — install from the checkout. Your plugin then
-picks up SDK edits with no commit, tag, or reinstall in between, which is what
-you want while developing the two together.
-
-```bash
-# from your plugin's directory, e.g. plugins/hc-mything/
-npm install ../../sdks/hc-plugin-sdk-js
-```
-
-npm records this as `file:../../sdks/hc-plugin-sdk-js` — relative, so the
-`package.json` stays valid for anyone else with the same workspace layout — and
-links the directory rather than copying it, so SDK edits are live immediately.
-
-### From a release
-
-Nothing is published to npm yet. Install from the GitHub tag, which pins you
-to a known release the same way the Rust SDK's git dependency does:
-
-```bash
-npm install github:homeCore-io/hc-plugin-sdk-js#v0.4.6
-```
+A Node.js plugin runs in a homeCore
+[plugin runtime](https://homecore.io/docs/plugins/runtimes).
+[hc-zigbee](https://github.com/homeCore-io/hc-zigbee) and
+[hc-matter](https://github.com/homeCore-io/hc-matter) are full examples. The
+guide for plugin authors is at
+https://homecore.io/docs/plugins/developing-plugins
 
 ## Your first plugin
 
@@ -107,6 +85,36 @@ so homeCore's config editor edits that same file.
 back to the `HC_BROKER_HOST` / `HC_BROKER_PORT` / `HC_PLUGIN_PASSWORD`
 environment variables, which are for running a plugin by hand without a config
 file.
+
+## Installing
+
+Requires Node.js 22 or later. In a homeCore Node.js plugin runtime, a plugin runs on the Node it was built for (24 or 26 today).
+
+### Working inside the homeCore workspace
+
+If you cloned the whole workspace (`core/`, `plugins/`, `sdks/` side by
+side, with `hc-scripts/workspace-clone.sh`), install from the checkout. Your
+plugin then picks up SDK edits with no commit, tag or reinstall in between,
+which is what you want while developing the two together.
+
+```bash
+# from your plugin's directory, e.g. plugins/hc-mything/
+npm install ../../sdks/hc-plugin-sdk-js
+```
+
+npm records this as `file:../../sdks/hc-plugin-sdk-js`. It is relative, so the
+`package.json` stays valid for anyone else with the same workspace layout, and
+npm links the directory rather than copying it, so SDK edits are live
+immediately.
+
+### From a release
+
+Nothing is published to npm yet. Install from the GitHub tag, which pins you
+to a known release the same way the Rust SDK's git dependency does:
+
+```bash
+npm install github:homeCore-io/hc-plugin-sdk-js#v0.4.18
+```
 
 ## How a plugin fits into homeCore
 
@@ -293,10 +301,13 @@ itself when `onCommand` throws or its promise rejects; it logs the error and
 keeps running.
 
 **Command results.** Once you have acted on a command, you can say how it
-went. homeCore matches the result to the latest unconfirmed command to that
-device: `ok: false` marks the command failed and shows your message to the
-operator, `ok: true` confirms it even when no state changed. It is optional;
-a state update after the command confirms it too.
+went: `ok: false` marks the command failed and shows your message to the
+operator, `ok: true` confirms it even when no state changed. Pass the command
+you are answering (`command: payload`, or `commandId:` if you read it with
+`commandId(payload)` before queuing the work) and homeCore settles exactly
+that command. Without it, homeCore settles the oldest command to the device
+it still waits on, which a late answer can get wrong. A result is optional; a
+state update after the command confirms it too.
 
 ```js
 async onCommand(deviceId, payload) {
@@ -304,16 +315,24 @@ async onCommand(deviceId, payload) {
     await this.hub.send(deviceId, payload);
   } catch {
     this.publishCommandResult(deviceId, false, {
-      code: 'unreachable', message: 'The hub did not answer.',
+      code: 'unreachable', message: 'The hub did not answer.', command: payload,
     });
     return;
   }
-  this.publishCommandResult(deviceId, true);
+  this.publishCommandResult(deviceId, true, { command: payload });
 }
 ```
 
 It goes to the device's `cmd/result` topic as
-`{"ok": bool, "code"?: string, "message"?: string}`, QoS 1, not retained.
+`{"ok": bool, "code"?: string, "message"?: string, "command_id"?: string}`,
+QoS 1, not retained.
+
+**homeCore's own keys.** Every command carries two keys homeCore adds for its
+own bookkeeping: `_hc` (who sent it, and the command's id) and
+`correlation_id`. They are not device settings. `commandFields(payload)`
+gives the command without them (the list is `COMMAND_METADATA_KEYS`). Use it
+before passing a command on to a device, or before reporting keys the device
+does not take; otherwise the plugin complains about every command.
 
 ## Alerts — what needs attention about a device
 
@@ -748,8 +767,9 @@ streaming, cross-device state subscription, the plugin's own screens, and files
 sent to an action (from 0.4.7). The Rust SDK's pictures a plugin keeps
 (`with_files_dir`) and its asynchronous action handlers are not here yet.
 
-The whole process of building a plugin — screens and cards included — is in
-the homeCore repository's `docs/plugin-development.md`.
+The whole process of building a plugin, screens and cards included, is in
+the homeCore repository's `docs/plugin-development.md` and on the docs site:
+https://homecore.io/docs/plugins/developing-plugins
 
 ## Development
 
