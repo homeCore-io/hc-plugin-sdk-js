@@ -113,7 +113,7 @@ Nothing is published to npm yet. Install from the GitHub tag, which pins you
 to a known release the same way the Rust SDK's git dependency does:
 
 ```bash
-npm install github:homeCore-io/hc-plugin-sdk-js#v0.4.18
+npm install github:homeCore-io/hc-plugin-sdk-js#v0.4.19
 ```
 
 ## How a plugin fits into homeCore
