@@ -114,6 +114,73 @@ test.each([
   if (!threw) expect(errors().some((m) => m.includes('Not sending a message of'))).toBe(true);
 });
 
+// The publish methods do not throw on a message too large (they never did);
+// they say whether it was handed to the MQTT client.
+const sends = [
+  ['publishState', (p, v) => p.publishState('test.a', { v })],
+  ['publishStatePartial', (p, v) => p.publishStatePartial('test.a', { v })],
+  ['publishStateForCommand', (p, v) => p.publishStateForCommand('test.a', { v }, {})],
+  ['publishStatePartialForCommand', (p, v) => p.publishStatePartialForCommand('test.a', { v }, {})],
+  ['registerDevice', (p, v) => p.registerDevice('test.a', 'A', { v })],
+  ['registerDeviceTyped', (p, v) => p.registerDeviceTyped('test.a', v, 'light')],
+  ['registerDeviceFull', (p, v) => p.registerDeviceFull('test.a', v)],
+  ['registerDeviceSchema', (p, v) => p.registerDeviceSchema('test.a', { v })],
+  ['publishEvent', (p, v) => p.publishEvent('thing_happened', { v })],
+  ['publishCommandResult', (p, v) => p.publishCommandResult('test.a', false, { message: v })],
+  ['setAlerts', (p, v) => p.setAlerts('test.a', [{ topic: 'k', reason: v }])],
+  ['setPluginAlerts', (p, v) => p.setPluginAlerts([{ topic: 'k', reason: v }])],
+];
+
+test.each(sends)('%s returns true when sent, false when too large, and does not throw', (_name, send) => {
+  expect(send(plugin, 'small')).toBe(true);
+  const before = mockClient.publish.mock.calls.length;
+  expect(send(plugin, 'x'.repeat(MAX_PUBLISH_BYTES))).toBe(false);
+  expect(mockClient.publish.mock.calls.length).toBe(before);
+  expect(errors().some((m) => m.includes('Not sending a message of'))).toBe(true);
+});
+
+test('the fixed-size publishes return true, and false before run()', () => {
+  expect(plugin.publishAvailability('test.a', true)).toBe(true);
+  expect(plugin.publishPluginStatus('active')).toBe(true);
+  plugin.registerDeviceTyped('test.a', 'A', 'light');
+  expect(plugin.unregisterDevice('test.a')).toBe(true);
+
+  const notRunning = new Plugin();
+  expect(notRunning.publishState('test.a', { on: true })).toBe(false);
+  expect(notRunning.publishAvailability('test.a', true)).toBe(false);
+  expect(notRunning.unregisterDevice('test.a')).toBe(false);
+  expect(console.warn.mock.calls.some(([m]) => String(m).includes('publish called before run()'))).toBe(true);
+});
+
+test('a heartbeat is not made while the client says it has no connection', () => {
+  plugin.enableManagement({ intervalSecs: 3600 });
+  expect(published('/heartbeat')).toHaveLength(1);
+  mockClient.connected = false;
+  plugin._publishHeartbeat();
+  plugin.notices.raise(new PluginNotice({ id: 'n', severity: 'warning', message: 'm' }));
+  expect(published('/heartbeat')).toHaveLength(1);
+  mockClient.connected = true;
+  plugin._publishHeartbeat();
+  expect(published('/heartbeat')).toHaveLength(2);
+});
+
+test('a heartbeat follows every connect once management is on, also when onConnect throws', () => {
+  const connect = mockClient.on.mock.calls.find(([e]) => e === 'connect')[1];
+  connect();
+  expect(published('/heartbeat')).toHaveLength(0); // management is off
+  plugin.enableManagement({ intervalSecs: 3600 });
+  expect(published('/heartbeat')).toHaveLength(1);
+  connect(); // a reconnect; this plugin's onConnect does nothing
+  expect(published('/heartbeat')).toHaveLength(2);
+  plugin.onConnect = () => { throw new Error('boom'); };
+  // Caught and said, not thrown into mqtt.js: the connection stays up.
+  const said = jest.spyOn(console, 'error').mockImplementation(() => {});
+  expect(connect).not.toThrow();
+  expect(said.mock.calls.some(([m]) => String(m).includes('onConnect failed'))).toBe(true);
+  said.mockRestore();
+  expect(published('/heartbeat')).toHaveLength(3);
+});
+
 test('a manifest too large for the broker is not sent', () => {
   plugin.enableManagement({
     intervalSecs: 3600,
@@ -238,5 +305,21 @@ describe('forwarded log lines', () => {
     mockClient.connected = true;
     plugin.logInfo('heard');
     expect(published('/logs')).toHaveLength(1);
+  });
+});
+
+describe('leftovers', () => {
+  test('an alert list too large is not held for the next connection', () => {
+    const { PluginBase } = require('../index.js');
+    const p = new PluginBase({ pluginId: 'plugin.t' });
+    const sent = [];
+    p._client = { publish: (t) => sent.push(t), connected: true };
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const big = [{ id: 'a', message: 'x'.repeat(300 * 1024) }];
+    expect(p.setPluginAlerts(big)).toBe(false);
+    expect(p._alerts.size).toBe(0);
+    expect(p.setPluginAlerts([{ id: 'a', message: 'small' }])).toBe(true);
+    expect(p._alerts.size).toBe(1);
+    console.error.mockRestore();
   });
 });

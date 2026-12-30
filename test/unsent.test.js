@@ -159,6 +159,24 @@ describe('HeldStore', () => {
     expect(dropped).toEqual([]);
   });
 
+  test('a topic that is not held is not sent again, sent before or made with no connection', () => {
+    store = new HeldStore(
+      'plugin.test',
+      (packet, err) => dropped.push([packet.payload, err]),
+      (topic) => topic.endsWith('/heartbeat'),
+    );
+    publish('homecore/plugins/plugin.test/heartbeat', 'beat sent', { sent: true });
+    publish('t/a', 'a', { sent: true });
+    publish('homecore/plugins/plugin.test/heartbeat', 'beat queued');
+    publish('t/a', 'b');
+    expect(payloads(connect())).toEqual(['a', 'b']);
+    expect(dropped.map(([payload]) => payload).sort()).toEqual(['beat queued', 'beat sent']);
+    expect(dropped.every(([, err]) => err instanceof NotSentAgain)).toBe(true);
+    // Nothing went wrong, so nothing is said about them but the count sent.
+    expect(said('error')).toEqual([]);
+    expect(said('warn').some((m) => m.startsWith('[plugin.test] Connected with 2 message(s)'))).toBe(true);
+  });
+
   test('a packet id that comes round again replaces what it held, and says so', () => {
     publish('t/a', 'first');
     nextId = 1;
@@ -435,6 +453,48 @@ describe('against a broker', () => {
     expect(results(2)).toEqual(['held']);
     expect(said('warn').some((m) => m.startsWith('[plugin.unsent] The connection closed before 2 message(s) could be sent'))).toBe(true);
     expect(said('error').filter((m) => m.includes('publish error'))).toEqual([]);
+  });
+
+  describe('heartbeats', () => {
+    class Managed extends Plugin {
+      constructor(port, everyTime) {
+        super(port);
+        this.everyTime = everyTime;
+      }
+
+      onConnect() {
+        if (this.everyTime || this.connects === 1) this.enableManagement({ intervalSecs: 3600 });
+      }
+    }
+    const beats = (conn) => broker.on(conn, '/heartbeat').map((p) => JSON.parse(p).connects);
+
+    test.each([
+      ['onConnect enables management once only', false],
+      ['onConnect enables management every time', true],
+    ])('old ones are not sent again, and one fresh one follows the reconnect (%s)', async (_name, everyTime) => {
+      plugin = new Managed(broker.port, everyTime);
+      plugin.run();
+      await until(() => beats(1).length === 1, 'the first heartbeat');
+      broker.ack = false;
+      plugin._publishHeartbeat(); // sent, never acknowledged
+      result('sent');
+      await until(() => beats(1).length === 2 && results(1).length === 1, 'both on the wire');
+      broker.dropAll();
+      await offline();
+      plugin._publishHeartbeat(); // made with no connection
+      result('queued');
+      // The two results; neither heartbeat is held.
+      expect(plugin._client.outgoingStore.size).toBe(2);
+      broker.ack = true;
+      await until(() => beats(2).length >= 1 && results(2).length === 2, 'the next connection');
+      // Something after it, so a second heartbeat would have arrived by now.
+      result('after');
+      await until(() => results(2).length === 3, 'the publish after');
+      expect(results(2)).toEqual(['sent', 'queued', 'after']);
+      // One heartbeat, made on this connection (its `connects` is 2).
+      expect(beats(2)).toEqual([2]);
+      await until(() => plugin._client.outgoingStore.size === 0, 'every acknowledgement');
+    });
   });
 
   test('a message the broker hangs up on is given up, and what is behind it arrives', async () => {

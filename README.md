@@ -718,13 +718,35 @@ what is published while there is no connection, goes out on the next one,
 oldest first, before anything newer. A retained topic (a device's state) sends
 its latest message only. Up to 1024 messages are held; a message that three
 connections in a row failed with is dropped as the likely cause. Each drop is
-logged. Forwarded log lines are not held.
+logged. Forwarded log lines are not held, and neither are heartbeats: none is
+made while there is no connection, an unacknowledged one is not sent again,
+and with management on a fresh one goes out as soon as the plugin is connected
+again, whether or not `onConnect()` calls `enableManagement()` a second time.
 
 **A message too large.** homeCore's broker accepts 256 KiB a message
 (`MAX_PUBLISH_BYTES`) and hangs up on a larger one, so the SDK refuses to send
 it and logs the topic and the size. A heartbeat too large goes out without its
 notices, a management answer becomes an error for whoever asked, a stream
 event throws in the action, and a forwarded log line is cut.
+
+The publish methods do not throw for it. Each returns a boolean, at once (not
+a promise): `true` when the message was handed to the MQTT client, to be sent
+now or held for the next connection; `false` when it was not sent, because it
+is too large or because `run()` has not been called. Both cases are logged.
+
+| Method | Returns |
+|---|---|
+| `publishState`, `publishStatePartial`, `publishStateForCommand`, `publishStatePartialForCommand` | `true` / `false` as above |
+| `publishAvailability`, `publishPluginStatus`, `publishEvent`, `publishCommandResult` | the same |
+| `registerDevice`, `registerDeviceTyped`, `registerDeviceFull`, `registerDeviceSchema` | the same; the `registerDevice*` three still throw for an id that is not `<instance>.<local id>` |
+| `setAlerts`, `setPluginAlerts` | the same |
+| `unregisterDevice` | `true` only when all four of its messages were handed over |
+
+```js
+if (!this.publishState(id, state)) {
+  // Too large (or not running): logged, and homeCore keeps the last state.
+}
+```
 
 ## Secrets in logs
 

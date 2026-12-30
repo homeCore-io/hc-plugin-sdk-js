@@ -249,6 +249,9 @@ class PluginBase {
     this._again = [];
     // Whether the last heartbeat was too large to carry its notices.
     this._heartbeatTooLarge = false;
+    // Whether a heartbeat was made since the broker last accepted a
+    // connection; the connect handler makes one when onConnect did not.
+    this._beatSinceConnect = false;
     // Free-form, plugin-specific facts for whoever is troubleshooting, sent
     // on every heartbeat. See setDiagnostic.
     this._diagnostics = {};
@@ -291,11 +294,15 @@ class PluginBase {
    * @param {object} state    - Attribute map to publish.
    * @param {object} [options] - Optional publish metadata.
    * @param {object} [options.change] - `_hc.change` payload describing provenance.
+   * @returns {boolean} `true` when the message was handed to the MQTT client
+   *   (sent now, or held for the next connection); `false` when it was not
+   *   sent: larger than homeCore's broker accepts, or called before `run()`.
+   *   Either is logged.
    */
   publishState(deviceId, state, options = {}) {
     const topic   = deviceTopic(deviceId, 'state');
     const payload = JSON.stringify(this._withStateChangeMetadata(state, options.change));
-    this._publish(topic, payload, { retain: true, qos: 1 });
+    return this._publish(topic, payload, { retain: true, qos: 1 });
   }
 
   /**
@@ -307,13 +314,15 @@ class PluginBase {
    * @param {string|null} [area]    - Optional room/zone assignment.
    * @throws {Error} for a `deviceId` that is not `<instance>.<local id>`;
    *   nothing is sent.
+   * @returns {boolean} Whether it was handed to the MQTT client; see {@link PluginBase#publishState}.
    */
   registerDevice(deviceId, name, capabilities, area = null) {
     requireDeviceId(deviceId);
     const topic   = `homecore/plugins/${this.pluginId}/register`;
     const payload = JSON.stringify({ device_id: deviceId, plugin_id: this.pluginId, name, area, capabilities });
-    this._publish(topic, payload, { qos: 1 });
+    const sent = this._publish(topic, payload, { qos: 1 });
     this._trackDevice(deviceId);
+    return sent;
   }
 
   /**
@@ -333,13 +342,15 @@ class PluginBase {
    * @param {string|null} [area]     - Optional room/zone assignment.
    * @throws {Error} for a `deviceId` that is not `<instance>.<local id>`;
    *   nothing is sent.
+   * @returns {boolean} Whether it was handed to the MQTT client; see {@link PluginBase#publishState}.
    */
   registerDeviceTyped(deviceId, name, deviceType, area = null) {
     requireDeviceId(deviceId);
     const topic   = `homecore/plugins/${this.pluginId}/register`;
     const payload = JSON.stringify({ device_id: deviceId, plugin_id: this.pluginId, name, area, device_type: deviceType });
-    this._publish(topic, payload, { qos: 1 });
+    const sent = this._publish(topic, payload, { qos: 1 });
     this._trackDevice(deviceId);
+    return sent;
   }
 
   /**
@@ -347,16 +358,21 @@ class PluginBase {
    * a plugin-scoped unregister message.
    *
    * @param {string} deviceId - Stable unique device identifier.
+   * @returns {boolean} Whether all four messages were handed to the MQTT
+   *   client; see {@link PluginBase#publishState}.
    */
   unregisterDevice(deviceId) {
-    this._publish(deviceTopic(deviceId, 'state'), '', { retain: true, qos: 1 });
-    this._publish(deviceTopic(deviceId, 'availability'), '', { retain: true, qos: 1 });
-    this._publish(deviceTopic(deviceId, 'schema'), '', { retain: true, qos: 1 });
+    const cleared = [
+      this._publish(deviceTopic(deviceId, 'state'), '', { retain: true, qos: 1 }),
+      this._publish(deviceTopic(deviceId, 'availability'), '', { retain: true, qos: 1 }),
+      this._publish(deviceTopic(deviceId, 'schema'), '', { retain: true, qos: 1 }),
+    ];
     const topic = `homecore/plugins/${this.pluginId}/unregister`;
     const payload = JSON.stringify({ device_id: deviceId });
-    this._publish(topic, payload, { qos: 1 });
+    const sent = this._publish(topic, payload, { qos: 1 });
     this.unsubscribeCommands(deviceId);
     this._devices.delete(deviceId);
+    return sent && cleared.every(Boolean);
   }
 
   /**
@@ -477,11 +493,12 @@ class PluginBase {
    * @param {object} patch    - Attributes to set in the current state.
    * @param {object} [options] - Optional publish metadata.
    * @param {object} [options.change] - `_hc.change` payload describing provenance.
+   * @returns {boolean} Whether it was handed to the MQTT client; see {@link PluginBase#publishState}.
    */
   publishStatePartial(deviceId, patch, options = {}) {
     const topic   = deviceTopic(deviceId, 'state/partial');
     const payload = JSON.stringify(this._withStateChangeMetadata(patch, options.change));
-    this._publish(topic, payload, { retain: false, qos: 1 });
+    return this._publish(topic, payload, { retain: false, qos: 1 });
   }
 
   /**
@@ -494,9 +511,10 @@ class PluginBase {
    * @param {object} state - Attribute map to publish.
    * @param {object} commandPayload - Original homeCore command payload.
    * @param {string} [fallbackSource] - Source label if the command had no metadata.
+   * @returns {boolean} Whether it was handed to the MQTT client; see {@link PluginBase#publishState}.
    */
   publishStateForCommand(deviceId, state, commandPayload, fallbackSource = this.pluginId) {
-    this.publishState(deviceId, state, {
+    return this.publishState(deviceId, state, {
       change: this.changeFromCommand(commandPayload, fallbackSource),
     });
   }
@@ -508,10 +526,11 @@ class PluginBase {
    * @param {object} patch - Merge-patch payload to publish.
    * @param {object} commandPayload - Original homeCore command payload.
    * @param {string} [fallbackSource] - Source label if the command had no metadata.
+   * @returns {boolean} Whether it was handed to the MQTT client; see {@link PluginBase#publishState}.
    */
   publishStatePartialForCommand(deviceId, patch, commandPayload, fallbackSource = this.pluginId) {
     // Carries the command's id, so homeCore confirms that command.
-    this.publishStatePartial(deviceId, withCommandId(patch, commandPayload), {
+    return this.publishStatePartial(deviceId, withCommandId(patch, commandPayload), {
       change: this.changeFromCommand(commandPayload, fallbackSource),
     });
   }
@@ -521,11 +540,12 @@ class PluginBase {
    *
    * @param {string}  deviceId  - Target device.
    * @param {boolean} available - `true` for online, `false` for offline.
+   * @returns {boolean} Whether it was handed to the MQTT client; see {@link PluginBase#publishState}.
    */
   publishAvailability(deviceId, available) {
     const topic   = deviceTopic(deviceId, 'availability');
     const payload = available ? 'online' : 'offline';
-    this._publish(topic, payload, { retain: true, qos: 1 });
+    return this._publish(topic, payload, { retain: true, qos: 1 });
   }
 
   /**
@@ -539,9 +559,10 @@ class PluginBase {
    *
    * @param {string} deviceId
    * @param {PluginAlert[]} alerts
+   * @returns {boolean} Whether it was handed to the MQTT client; see {@link PluginBase#publishState}.
    */
   setAlerts(deviceId, alerts) {
-    this._publishAlerts(deviceTopic(deviceId, 'alerts'), alerts);
+    return this._publishAlerts(deviceTopic(deviceId, 'alerts'), alerts);
   }
 
   /**
@@ -549,17 +570,22 @@ class PluginBase {
    * itself — a login that expired, a bridge that needs its button pressed.
    *
    * @param {PluginAlert[]} alerts
+   * @returns {boolean} Whether it was handed to the MQTT client; see {@link PluginBase#publishState}.
    */
   setPluginAlerts(alerts) {
-    this._publishAlerts(`homecore/plugins/${this.pluginId}/alerts`, alerts);
+    return this._publishAlerts(`homecore/plugins/${this.pluginId}/alerts`, alerts);
   }
 
   _publishAlerts(topic, alerts) {
     const list = alerts || [];
     const payload = JSON.stringify(list);
-    if (list.length > 0) this._alerts.set(topic, payload);
+    // Refused for its size, it is not held either: it would be refused
+    // again, and logged again, at every connection.
+    const sent = this._publish(topic, payload, { retain: true, qos: 1 });
+    if (list.length === 0) this._alerts.delete(topic);
+    else if (unsent.fits(topic, payload, 1)) this._alerts.set(topic, payload);
     else this._alerts.delete(topic);
-    this._publish(topic, payload, { retain: true, qos: 1 });
+    return sent;
   }
 
   /** Say the held alerts again: a restarted core's broker has forgotten them. */
@@ -573,10 +599,11 @@ class PluginBase {
    * Publish plugin status to ``homecore/plugins/{pluginId}/status`` (retained).
    *
    * @param {string} status - One of ``"active"``, ``"degraded"``, ``"offline"``.
+   * @returns {boolean} Whether it was handed to the MQTT client; see {@link PluginBase#publishState}.
    */
   publishPluginStatus(status) {
     const topic = `homecore/plugins/${this.pluginId}/status`;
-    this._publish(topic, status, { retain: true, qos: 1 });
+    return this._publish(topic, status, { retain: true, qos: 1 });
   }
 
   /**
@@ -590,6 +617,7 @@ class PluginBase {
    * @param {object} [opts.capabilities]  - JSON Schema object for device attributes.
    * @throws {Error} for a `deviceId` that is not `<instance>.<local id>`;
    *   nothing is sent.
+   * @returns {boolean} Whether it was handed to the MQTT client; see {@link PluginBase#publishState}.
    */
   registerDeviceFull(deviceId, name, { deviceType, area, capabilities, previousId } = {}) {
     requireDeviceId(deviceId);
@@ -604,8 +632,9 @@ class PluginBase {
     if (deviceType !== undefined) msg.device_type = deviceType;
     if (area !== undefined) msg.area = area;
     if (capabilities !== undefined) msg.capabilities = capabilities;
-    this._publish(topic, JSON.stringify(msg), { qos: 1 });
+    const sent = this._publish(topic, JSON.stringify(msg), { qos: 1 });
     this._trackDevice(deviceId);
+    return sent;
   }
 
   /**
@@ -613,10 +642,11 @@ class PluginBase {
    *
    * @param {string} deviceId - Canonical homeCore device identifier.
    * @param {object} schema   - Capability schema object.
+   * @returns {boolean} Whether it was handed to the MQTT client; see {@link PluginBase#publishState}.
    */
   registerDeviceSchema(deviceId, schema) {
     const topic = deviceTopic(deviceId, 'schema');
-    this._publish(topic, JSON.stringify(schema), { retain: true, qos: 1 });
+    return this._publish(topic, JSON.stringify(schema), { retain: true, qos: 1 });
   }
 
   /**
@@ -624,10 +654,11 @@ class PluginBase {
    *
    * @param {string} eventType - Event type identifier.
    * @param {object} payload   - Event payload.
+   * @returns {boolean} Whether it was handed to the MQTT client; see {@link PluginBase#publishState}.
    */
   publishEvent(eventType, payload) {
     const topic = `homecore/events/${eventType}`;
-    this._publish(topic, JSON.stringify(payload), { qos: 1 });
+    return this._publish(topic, JSON.stringify(payload), { qos: 1 });
   }
 
   /**
@@ -651,6 +682,7 @@ class PluginBase {
    * @param {string} [opts.message] - Plain-language explanation for the operator.
    * @param {object} [opts.command]   - The command payload answered.
    * @param {string} [opts.commandId] - The answered command's id, if the command is gone.
+   * @returns {boolean} Whether it was handed to the MQTT client; see {@link PluginBase#publishState}.
    */
   publishCommandResult(deviceId, ok, opts) {
     const { code = null, message = null, command = null } = opts || {};
@@ -659,7 +691,7 @@ class PluginBase {
     if (code != null) result.code = code;
     if (message != null) result.message = message;
     if (id != null) result.command_id = id;
-    this._publish(deviceTopic(deviceId, 'cmd/result'), JSON.stringify(result), { qos: 1, retain: false });
+    return this._publish(deviceTopic(deviceId, 'cmd/result'), JSON.stringify(result), { qos: 1, retain: false });
   }
 
   /**
@@ -748,10 +780,16 @@ class PluginBase {
     this._publishHeartbeat();
   }
 
-  /** Publish one heartbeat now. */
+  /**
+   * Publish one heartbeat now. Not while the client says it has no
+   * connection: a heartbeat says the plugin is alive now, and an old one sent
+   * later says nothing. One goes out as soon as it is connected again.
+   */
   _publishHeartbeat() {
+    this._beatSinceConnect = true;
     // Let a quiet spell clear connection_replaced before it is reported.
     this._connection.tick();
+    if (this._client && this._client.connected === false) return;
     const topic = `homecore/plugins/${this.pluginId}/heartbeat`;
     const beat = (notices) => JSON.stringify({
       timestamp: new Date().toISOString(),
@@ -1288,7 +1326,12 @@ class PluginBase {
       },
       // What a failed connection left unsent goes out on the next one. This
       // is mqtt.js's own store with limits: see lib/unsent.js.
-      outgoingStore: new unsent.HeldStore(this.pluginId, (packet, err) => this._notSentAgain(packet, err)),
+      // Heartbeats are not held: see _publishHeartbeat.
+      outgoingStore: new unsent.HeldStore(
+        this.pluginId,
+        (packet, err) => this._notSentAgain(packet, err),
+        (topic) => topic === `homecore/plugins/${this.pluginId}/heartbeat`,
+      ),
       ...(this.password ? { username: this.pluginId, password: this.password } : {}),
     };
 
@@ -1322,7 +1365,24 @@ class PluginBase {
         this._client.subscribe(`homecore/plugins/${this.pluginId}/manage/cmd`, { qos: 1 });
         this._publishCapabilities();
       }
-      this.onConnect();
+      this._beatSinceConnect = false;
+      try {
+        this.onConnect();
+      } catch (err) {
+        // Thrown from here it reached mqtt.js's event emitter and could end
+        // the process, for a mistake in one registration.
+        console.error(
+          `[${this.pluginId}] onConnect failed: ${err && err.stack ? err.stack : err}. `
+          + 'The connection stays up; whatever onConnect had not yet done (devices not '
+          + 'registered, management not enabled) is missing until the next connection',
+        );
+      } finally {
+        // A heartbeat now, whether or not onConnect called enableManagement
+        // again: after a failed connection the broker said this plugin was
+        // offline (its Last Will), and homeCore should not wait out the
+        // interval to hear it is back.
+        if (this._managementEnabled && !this._beatSinceConnect) this._publishHeartbeat();
+      }
     });
 
     this._client.on('message', (topic, message, packet) => {
