@@ -709,6 +709,23 @@ kill it 2 seconds later. Once `run()` is called, SIGTERM and Ctrl-C call
 offline, and a disconnect once those are sent. Then the process exits. Don't
 add a SIGTERM handler of your own; put what has to happen in `onStop()`.
 
+**A plugin that goes without stopping.** The plugin connects with a Last Will:
+if it is killed, crashes or loses its network, the broker publishes the same
+retained `offline` on `homecore/plugins/<plugin id>/status` that `stop()` does.
+
+**A connection that fails.** What was published and not yet acknowledged, and
+what is published while there is no connection, goes out on the next one,
+oldest first, before anything newer. A retained topic (a device's state) sends
+its latest message only. Up to 1024 messages are held; a message that three
+connections in a row failed with is dropped as the likely cause. Each drop is
+logged. Forwarded log lines are not held.
+
+**A message too large.** homeCore's broker accepts 256 KiB a message
+(`MAX_PUBLISH_BYTES`) and hangs up on a larger one, so the SDK refuses to send
+it and logs the topic and the size. A heartbeat too large goes out without its
+notices, a management answer becomes an error for whoever asked, a stream
+event throws in the action, and a forwarded log line is cut.
+
 ## Secrets in logs
 
 `enableLogForwarding()` publishes to a topic anything can subscribe to. Do not
