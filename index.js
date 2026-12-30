@@ -41,6 +41,7 @@ const {
   AlertSeverity, AlertActionTarget, AlertAction, PluginAlertKind, PluginAlert,
 } = require('./lib/alerts');
 const { DeviceTracker, scopedSnapshotPath } = require('./lib/persistence');
+const configFile = require('./lib/configFile');
 const ui = require('./lib/ui');
 const upload = require('./lib/upload');
 const supervised = require('./lib/supervised');
@@ -1764,8 +1765,17 @@ class PluginBase {
       }
       return;
     }
+    // With the lock homeCore takes for its own edits of this file, and moved
+    // into place whole: written straight over the file, this could land
+    // between homeCore's read and its write and be undone, and a reader could
+    // see half of it.
     try {
-      fs.writeFileSync(this._configPath, config, 'utf8');
+      const held = configFile.lockSync(this._configPath);
+      try {
+        configFile.write(this._configPath, config);
+      } finally {
+        held.release();
+      }
       this._respond(requestId);
     } catch (err) {
       this._respond(requestId, { error: err.message });
@@ -2047,6 +2057,8 @@ module.exports = {
   UiError,
   // Device persistence
   scopedSnapshotPath,
+  // The lock and write for the plugin's own config file
+  configFile,
   // Stopping with the homeCore that started it
   SUPERVISED_ENV,
   // Connection health
