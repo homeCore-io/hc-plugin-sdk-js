@@ -113,7 +113,7 @@ Nothing is published to npm yet. Install from the GitHub tag, which pins you
 to a known release the same way the Rust SDK's git dependency does:
 
 ```bash
-npm install github:homeCore-io/hc-plugin-sdk-js#v0.4.18
+npm install github:homeCore-io/hc-plugin-sdk-js#v0.4.19
 ```
 
 ## How a plugin fits into homeCore
@@ -596,6 +596,40 @@ onSetConfig(config) {
 }
 ```
 
+## Saving to your own config file
+
+homeCore saves your config file too, when someone changes a setting. If your
+plugin also saves there (a setpoint, a token), two writers that each read the
+file, change it and write it whole lose one of the changes. Hold the lock both
+sides use from your read to your write:
+
+```js
+const { configFile } = require('homecore-plugin-sdk');
+
+await configFile.withLock(path, () => {
+  const text = fs.readFileSync(path, 'utf8');
+  configFile.write(path, change(text));
+});
+```
+
+`withLock` releases when the function returns, throws or rejects.
+`configFile.lock(path)` resolves to the lock itself (call `release()` in a
+`finally`), and `configFile.lockSync(path)` is the same without yielding, for
+code that is not async.
+
+Each waits up to two seconds for the other side. It never fails: if the
+lock can't be had (a stuck writer, a folder that can't be written) it logs a
+warning and the edit goes ahead without it; `held` says which. `write` puts
+the text in a file beside the config and moves it into place, so nobody reads
+half a file; an existing file keeps its permissions and a new one is the
+owner's only. Work that could hold the lock for seconds calls `refresh()` at
+least every 5 s.
+
+The lock is a file, `.<config file name>.lock` beside the config, that
+homeCore and every SDK create and delete by the same rules: the homeCore
+repository's `docs/plugin-development.md`, §6. The SDK's own save of the
+config (the raw editor above) takes it too.
+
 ## Your own screens
 
 A plugin can carry web components — a page for itself, a panel for its devices
@@ -708,6 +742,45 @@ kill it 2 seconds later. Once `run()` is called, SIGTERM and Ctrl-C call
 `stop()`: your `onStop()`, then every registered device offline, the plugin
 offline, and a disconnect once those are sent. Then the process exits. Don't
 add a SIGTERM handler of your own; put what has to happen in `onStop()`.
+
+**A plugin that goes without stopping.** The plugin connects with a Last Will:
+if it is killed, crashes or loses its network, the broker publishes the same
+retained `offline` on `homecore/plugins/<plugin id>/status` that `stop()` does.
+
+**A connection that fails.** What was published and not yet acknowledged, and
+what is published while there is no connection, goes out on the next one,
+oldest first, before anything newer. A retained topic (a device's state) sends
+its latest message only. Up to 1024 messages are held; a message that three
+connections in a row failed with is dropped as the likely cause. Each drop is
+logged. Forwarded log lines are not held, and neither are heartbeats: none is
+made while there is no connection, an unacknowledged one is not sent again,
+and with management on a fresh one goes out as soon as the plugin is connected
+again, whether or not `onConnect()` calls `enableManagement()` a second time.
+
+**A message too large.** homeCore's broker accepts 256 KiB a message
+(`MAX_PUBLISH_BYTES`) and hangs up on a larger one, so the SDK refuses to send
+it and logs the topic and the size. A heartbeat too large goes out without its
+notices, a management answer becomes an error for whoever asked, a stream
+event throws in the action, and a forwarded log line is cut.
+
+The publish methods do not throw for it. Each returns a boolean, at once (not
+a promise): `true` when the message was handed to the MQTT client, to be sent
+now or held for the next connection; `false` when it was not sent, because it
+is too large or because `run()` has not been called. Both cases are logged.
+
+| Method | Returns |
+|---|---|
+| `publishState`, `publishStatePartial`, `publishStateForCommand`, `publishStatePartialForCommand` | `true` / `false` as above |
+| `publishAvailability`, `publishPluginStatus`, `publishEvent`, `publishCommandResult` | the same |
+| `registerDevice`, `registerDeviceTyped`, `registerDeviceFull`, `registerDeviceSchema` | the same; the `registerDevice*` three still throw for an id that is not `<instance>.<local id>` |
+| `setAlerts`, `setPluginAlerts` | the same |
+| `unregisterDevice` | `true` only when all four of its messages were handed over |
+
+```js
+if (!this.publishState(id, state)) {
+  // Too large (or not running): logged, and homeCore keeps the last state.
+}
+```
 
 ## Secrets in logs
 
