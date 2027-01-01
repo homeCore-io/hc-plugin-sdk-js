@@ -238,6 +238,8 @@ class PluginBase {
 
     /** @type {Promise<void>|null} set once stop() has begun */
     this._stopping = null;
+    // Set as stop() begins, before _stopping can be: onStop runs in between.
+    this._stopBegun = false;
 
     /** @type {{host: string, port: number}|null} the broker run() claimed this id on */
     this._claim = null;
@@ -803,7 +805,7 @@ class PluginBase {
   _publishHeartbeat(stopping = false) {
     // Once stop() has begun, only the stopping heartbeat goes out: one after
     // the plugin's goodbye would say it is running again.
-    if (this._stopping && !stopping) return false;
+    if ((this._stopping || this._stopBegun) && !stopping) return false;
     this._beatSinceConnect = true;
     // Let a quiet spell clear connection_replaced before it is reported.
     this._connection.tick();
@@ -857,9 +859,10 @@ class PluginBase {
   }
 
   /**
-   * The last heartbeat, saying this copy is stopping, just before the
-   * plugin's `offline`. homeCore forgets the copy at once and, with another
-   * copy of the plugin still running, keeps the plugin active. Never throws
+   * The last heartbeat, saying this copy is stopping, sent before it marks
+   * its devices and itself offline. homeCore forgets the copy at once and,
+   * with another copy of the plugin still running, leaves the plugin and its
+   * devices as they are. Never throws
    * and never waits: the stop goes on without it.
    */
   _publishStoppingHeartbeat() {
@@ -1284,6 +1287,11 @@ class PluginBase {
     // Before anything else: no extra heartbeat once the plugin is stopping,
     // and none after it has said it is offline.
     this._cancelDeviceBeat();
+    // First of all that is said: homeCore then takes the goodbyes below as
+    // this copy's, not the plugin's, when another copy still runs. And from
+    // here on no other heartbeat, also not from onStop itself.
+    this._stopBegun = true;
+    this._publishStoppingHeartbeat();
     let hook;
     try {
       hook = Promise.resolve(this.onStop());
@@ -1302,7 +1310,6 @@ class PluginBase {
     }
     const ids = [...this._devices].sort();
     for (const deviceId of ids) this.publishAvailability(deviceId, false);
-    this._publishStoppingHeartbeat();
     this.publishPluginStatus('offline');
     console.log(`[${this.pluginId}] Stopping; ${ids.length} device(s) offline`);
     stopping.forget(this);

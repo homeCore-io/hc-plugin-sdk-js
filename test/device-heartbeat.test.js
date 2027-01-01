@@ -145,8 +145,8 @@ test('a stopping plugin sends one last heartbeat before its offline, and none af
   await stopped;
 
   expect(topics().slice(-3)).toEqual([
-    'homecore/devices/devbeat/a/availability',
     'homecore/plugins/plugin.devbeat/heartbeat',
+    'homecore/devices/devbeat/a/availability',
     'homecore/plugins/plugin.devbeat/status',
   ]);
   expect(beats()).toHaveLength(2);
@@ -189,6 +189,15 @@ test('a stopping heartbeat that cannot be sent does not stop the stop', async ()
   expect(error.mock.calls.flat().join(' ')).toContain('Could not send its last heartbeat');
   expect(topics().pop()).toBe('homecore/plugins/plugin.devbeat/status');
   error.mockRestore();
+});
+
+test('a notice raised by onStop itself sends no heartbeat after the stopping one', async () => {
+  connected();
+  plugin.onStop = () => { plugin.notices.raise(PluginNotice.warning('bye', 'm')); };
+  const stopped = plugin.stop();
+  await jest.advanceTimersByTimeAsync(10 * 1000);
+  await stopped;
+  expect(beats().map((b) => b.stopping)).toEqual([true]);
 });
 
 test('a plugin without management sends no stopping heartbeat', async () => {
