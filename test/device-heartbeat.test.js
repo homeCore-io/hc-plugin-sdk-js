@@ -6,7 +6,7 @@
 jest.mock('mqtt');
 
 const mqtt = require('mqtt');
-const { PluginBase } = require('../index');
+const { PluginBase, PluginNotice } = require('../index');
 
 const forgetIds = () => require('../lib/connection').liveIds.clear();
 
@@ -121,8 +121,87 @@ test('nothing is sent after stop, and no timer is left', async () => {
   register('devbeat.b');
   expect(plugin._deviceBeatTimer).toBeNull();
   await jest.advanceTimersByTimeAsync(4 * 3600 * 1000);
-  expect(beats()).toHaveLength(0);
+  // Only the one that says it is stopping.
+  expect(beats().map((b) => b.stopping)).toEqual([true]);
   expect(jest.getTimerCount()).toBe(0);
+});
+
+// ── the stopping heartbeat ───────────────────────────────────────────────
+
+const topics = () => mockClient.publish.mock.calls.map(([t]) => t);
+
+test('a stopping plugin sends one last heartbeat before its offline, and none after', async () => {
+  connected();
+  register('devbeat.a');
+  plugin.notices.raise(PluginNotice.warning('c', 'm')); // an ordinary beat
+  expect(beats()).toHaveLength(1);
+  expect(beats()[0]).not.toHaveProperty('stopping');
+
+  const stopped = plugin.stop();
+  // While onStop is waited for, nothing beats: not the timer, not a notice.
+  plugin._publishHeartbeat();
+  plugin.notices.raise(PluginNotice.error('d', 'm'));
+  await jest.advanceTimersByTimeAsync(10 * 1000);
+  await stopped;
+
+  expect(topics().slice(-3)).toEqual([
+    'homecore/devices/devbeat/a/availability',
+    'homecore/plugins/plugin.devbeat/heartbeat',
+    'homecore/plugins/plugin.devbeat/status',
+  ]);
+  expect(beats()).toHaveLength(2);
+  const last = beats()[1];
+  expect(last.stopping).toBe(true);
+  expect(last.device_count).toBe(1);
+  expect(last.instance_id).toBeTruthy();
+  expect(last.pid).toBe(process.pid);
+
+  plugin._publishHeartbeat();
+  plugin.notices.raise(PluginNotice.error('e', 'm'));
+  register('devbeat.b');
+  await plugin.stop(); // a second stop says nothing again
+  await jest.advanceTimersByTimeAsync(4 * 3600 * 1000);
+  expect(beats()).toHaveLength(2);
+});
+
+test('without a connection the stop goes on without the stopping heartbeat', async () => {
+  connected();
+  mockClient.connected = false;
+  const info = jest.spyOn(console, 'info').mockImplementation(() => {});
+  const stopped = plugin.stop();
+  await jest.advanceTimersByTimeAsync(10 * 1000);
+  await stopped;
+  expect(beats()).toHaveLength(0);
+  expect(info.mock.calls.flat().join(' ')).toContain('Did not send its last heartbeat');
+  expect(topics().pop()).toBe('homecore/plugins/plugin.devbeat/status');
+  info.mockRestore();
+});
+
+test('a stopping heartbeat that cannot be sent does not stop the stop', async () => {
+  connected();
+  mockClient.publish.mockImplementation((topic) => {
+    if (topic.endsWith('/heartbeat')) throw new Error('no room');
+  });
+  const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+  const stopped = plugin.stop();
+  await jest.advanceTimersByTimeAsync(10 * 1000);
+  await stopped;
+  expect(error.mock.calls.flat().join(' ')).toContain('Could not send its last heartbeat');
+  expect(topics().pop()).toBe('homecore/plugins/plugin.devbeat/status');
+  error.mockRestore();
+});
+
+test('a plugin without management sends no stopping heartbeat', async () => {
+  plugin = new (class extends PluginBase {
+    constructor() { super({ pluginId: 'plugin.devbeat' }); }
+    onCommand() {}
+  })();
+  plugin.run();
+  mockClient.on.mock.calls.find(([e]) => e === 'connect')[1]();
+  const stopped = plugin.stop();
+  await jest.advanceTimersByTimeAsync(10 * 1000);
+  await stopped;
+  expect(beats()).toHaveLength(0);
 });
 
 test('nothing is owed before management is on', () => {

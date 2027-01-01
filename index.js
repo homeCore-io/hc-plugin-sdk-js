@@ -800,11 +800,14 @@ class PluginBase {
    * connection: a heartbeat says the plugin is alive now, and an old one sent
    * later says nothing. One goes out as soon as it is connected again.
    */
-  _publishHeartbeat() {
+  _publishHeartbeat(stopping = false) {
+    // Once stop() has begun, only the stopping heartbeat goes out: one after
+    // the plugin's goodbye would say it is running again.
+    if (this._stopping && !stopping) return false;
     this._beatSinceConnect = true;
     // Let a quiet spell clear connection_replaced before it is reported.
     this._connection.tick();
-    if (this._client && this._client.connected === false) return;
+    if (this._client && this._client.connected === false) return false;
     const topic = `homecore/plugins/${this.pluginId}/heartbeat`;
     const beat = (notices) => JSON.stringify({
       timestamp: new Date().toISOString(),
@@ -824,6 +827,8 @@ class PluginBase {
       dropped_commands: this._droppedCommands,
       // Left out when there is nothing to say, as the Rust SDK does.
       ...(Object.keys(this._diagnostics).length ? { diagnostics: this.diagnostics } : {}),
+      // Only in the last heartbeat of a plugin that is stopping.
+      ...(stopping ? { stopping: true } : {}),
     });
     let payload = beat(this.notices.toWire());
     // A heartbeat carries every notice the plugin has raised, so enough long
@@ -848,7 +853,38 @@ class PluginBase {
     // Without its notices, so homeCore still hears the plugin is alive: no
     // heartbeat at all reads as a dead plugin.
     if (!fits) payload = beat([]);
-    this._publish(topic, payload, { qos: 1 });
+    return this._publish(topic, payload, { qos: 1 });
+  }
+
+  /**
+   * The last heartbeat, saying this copy is stopping, just before the
+   * plugin's `offline`. homeCore forgets the copy at once and, with another
+   * copy of the plugin still running, keeps the plugin active. Never throws
+   * and never waits: the stop goes on without it.
+   */
+  _publishStoppingHeartbeat() {
+    // No heartbeats from this plugin, so none to end them.
+    if (!this._managementEnabled) return;
+    if (!this._client || this._client.connected === false) {
+      console.info(
+        `[${this.pluginId}] Did not send its last heartbeat, the one that says it is stopping: `
+        + "it has no connection to homeCore's broker. It stops anyway",
+      );
+      return;
+    }
+    let sent = false;
+    let why = 'it was not taken by the MQTT client';
+    try {
+      sent = this._publishHeartbeat(true);
+    } catch (err) {
+      why = err && err.message;
+    }
+    if (!sent) {
+      console.error(
+        `[${this.pluginId}] Could not send its last heartbeat, the one that says it is stopping: `
+        + `${why}. It stops anyway; homeCore takes the offline that follows as the whole plugin stopping`,
+      );
+    }
   }
 
   /**
@@ -1266,6 +1302,7 @@ class PluginBase {
     }
     const ids = [...this._devices].sort();
     for (const deviceId of ids) this.publishAvailability(deviceId, false);
+    this._publishStoppingHeartbeat();
     this.publishPluginStatus('offline');
     console.log(`[${this.pluginId}] Stopping; ${ids.length} device(s) offline`);
     stopping.forget(this);
