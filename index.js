@@ -93,7 +93,17 @@ const CUT_LOG_MESSAGE_CHARS = 4000;
  * operator which SDK to rebuild against; it is not what core checks
  * compatibility on.
  */
-const SDK_VERSION = '0.4.16';
+const SDK_VERSION = '0.4.20';
+
+/**
+ * After the set of registered devices changes, a heartbeat goes out this long
+ * after the last change of a burst, so homeCore's count of the plugin's
+ * devices does not wait for the next regular beat; and no later than the
+ * second number after the first change, however long the changes keep coming.
+ * The same two numbers in the Rust, Python and .NET SDKs.
+ */
+const DEVICE_CHANGE_QUIET_MS = 2000;
+const DEVICE_CHANGE_MAX_WAIT_MS = 5000;
 
 /**
  * The wire protocol this SDK speaks, which is core's hc-types version. Core
@@ -208,7 +218,11 @@ class PluginBase {
     // decides which command topics we subscribe to, and — once persistence is
     // enabled — survives a restart so reconcileDevices can tell what has since
     // disappeared.
-    this._devices = new DeviceTracker();
+    this._devices = new DeviceTracker(() => this._onDevicesChanged());
+    // The heartbeat owed for a burst of device changes: its timer and when
+    // the burst began (performance.now()).
+    this._deviceBeatTimer = null;
+    this._deviceBeatFirst = null;
     this._capabilities = null;
     this._activeStreams = new Map();
 
@@ -925,6 +939,54 @@ class PluginBase {
   }
 
   /**
+   * A device joined or left the set: owe homeCore a heartbeat soon.
+   *
+   * The device count rides on the heartbeat, so without this homeCore works
+   * from the old count until the next regular beat, up to `intervalSecs`
+   * later. One beat per burst: 2 s after the last change, 5 s after the first
+   * at the latest.
+   */
+  _onDevicesChanged() {
+    // Not before management is on (enableManagement beats at once, with the
+    // count as it is then), and not once the plugin is stopping.
+    if (!this._managementEnabled || !this._client || this._stopping) return;
+    const now = performance.now();
+    if (this._deviceBeatFirst === null) this._deviceBeatFirst = now;
+    const due = Math.min(
+      now + DEVICE_CHANGE_QUIET_MS,
+      this._deviceBeatFirst + DEVICE_CHANGE_MAX_WAIT_MS,
+    );
+    if (this._deviceBeatTimer) clearTimeout(this._deviceBeatTimer);
+    this._deviceBeatTimer = setTimeout(() => this._deviceBeatDue(), Math.max(due - now, 0));
+    // Do not hold the process open on a heartbeat.
+    if (this._deviceBeatTimer.unref) this._deviceBeatTimer.unref();
+  }
+
+  /** The timer fired: send the owed heartbeat. */
+  _deviceBeatDue() {
+    this._deviceBeatTimer = null;
+    this._deviceBeatFirst = null;
+    if (this._stopping) return;
+    try {
+      // Makes none while the client has no connection: the connect handler
+      // sends one on the next connection, with the count as it is then.
+      this._publishHeartbeat();
+    } catch (err) {
+      console.error(
+        `[${this.pluginId}] Could not send the heartbeat that follows a change to its devices: `
+        + `${err && err.message}. homeCore keeps the old device count until the next regular heartbeat`,
+      );
+    }
+  }
+
+  /** Drop the owed heartbeat, if any. Called when the plugin stops. */
+  _cancelDeviceBeat() {
+    if (this._deviceBeatTimer) clearTimeout(this._deviceBeatTimer);
+    this._deviceBeatTimer = null;
+    this._deviceBeatFirst = null;
+  }
+
+  /**
    * Enable log forwarding to MQTT.
    *
    * @param {string} [minLevel='info'] - Minimum level to forward.
@@ -1183,6 +1245,9 @@ class PluginBase {
   }
 
   async _stop() {
+    // Before anything else: no extra heartbeat once the plugin is stopping,
+    // and none after it has said it is offline.
+    this._cancelDeviceBeat();
     let hook;
     try {
       hook = Promise.resolve(this.onStop());
